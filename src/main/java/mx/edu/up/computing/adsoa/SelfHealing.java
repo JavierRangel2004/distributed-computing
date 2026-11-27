@@ -130,7 +130,13 @@ public final class SelfHealing {
         }
         for (String service : active) {
             List<CellRegistry.CellInfo> alive = registry.aliveWith(service);
-            if (alive.size() >= minVivas) armed.add(service);
+            // Se arma al ver el mínimo completo o un clon vivo del servicio: un clon solo
+            // existe si el servicio ya estuvo completo, así que la recuperación sigue aunque
+            // caiga la célula que lo clonó antes de llegar otra vez al mínimo.
+            if (alive.size() >= minVivas
+                    || alive.stream().anyMatch(c -> c.name() != null && c.name().contains("-CLON-"))) {
+                armed.add(service);
+            }
             int deficit = minVivas - alive.size() - claimCount(service, null);
             if (deficit <= 0) {
                 if (attempts.containsKey(service) && attempts.get(service).claim == null)

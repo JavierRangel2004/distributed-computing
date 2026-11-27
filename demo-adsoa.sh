@@ -14,12 +14,12 @@ cd "$DIR"
 CELLS="$DIR/runtime/cells"
 JCMD=/opt/homebrew/opt/openjdk/bin/jcmd
 PAUSE="${ADSOA_PAUSE:-4}"
-
-ctl() { printf '%s\n' "$2" | nc -w 3 127.0.0.1 "$1" | head -1; }
+ctl() { printf '%s\n' "$2" | nc -w 3 127.0.0.1 "$1" | head -1 | sed -E 's/([0-9a-f]{12})[0-9a-f-]{20,}/\1…/g'; }
 gui() { echo "  GUI$1 ⟵ $2  →  $(ctl $((7200 + $1)) "$2")"; }
 mgr() { echo "  GESTOR ⟵ $1  →  $(ctl 7300 "$1")"; }
 banner() { echo; echo "════════════════════════════════════════════════════════════"; echo "  $*"; echo "════════════════════════════════════════════════════════════"; }
-pause() { sleep "${1:-$PAUSE}"; }
+# ADSOA_PAUSE escala TODAS las pausas (4 = ritmo base; 8 = el doble de tiempo en pantalla).
+pause() { sleep "$(awk -v s="${1:-4}" -v p="$PAUSE" 'BEGIN { printf "%.1f", s * p / 4 }')"; }
 kill_cell() {
     local pid; pid="$(cat "$CELLS/$1/celula.pid" 2>/dev/null || true)"
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
@@ -58,8 +58,14 @@ bloque2() {
     echo "    en reposo: $("$JCMD" "$pid" VM.class_hierarchy 2>/dev/null | grep -c 'servicio\.' || true)"
     gui 1 "op SUM 2 3"; pause 2
     echo "    justo después de una suma (cargador recién cerrado, aún sin recolectar): $("$JCMD" "$pid" VM.class_hierarchy 2>/dev/null | grep -c 'servicio\.' || true)"
-    "$JCMD" "$pid" GC.run >/dev/null 2>&1 || true
-    echo "    tras el recolector de basura: $("$JCMD" "$pid" VM.class_hierarchy 2>/dev/null | grep -c 'servicio\.' || true)  → la clase se descargó"
+    "$JCMD" "$pid" GC.run >/dev/null 2>&1 || echo "    (jcmd GC.run falló)"
+    local after; after="$("$JCMD" "$pid" VM.class_hierarchy 2>/dev/null)" || after="ERROR"
+    if [ "$after" = "ERROR" ]; then
+        echo "    tras el recolector de basura: jcmd no respondió (sin evidencia)"
+    else
+        local n; n="$(printf '%s\n' "$after" | grep -c 'servicio\.' || true)"
+        echo "    tras el recolector de basura: $n$([ "$n" = 0 ] && echo '  → la clase se descargó')"
+    fi
     echo "  Bitácora de la célula N1-C1: CARGA → EJECUTA → DESCARGA en cada solicitud."
     pause "$PAUSE"
 }

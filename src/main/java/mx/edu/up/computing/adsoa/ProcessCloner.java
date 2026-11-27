@@ -54,12 +54,13 @@ public final class ProcessCloner implements Cloner {
             try (var dirs = Files.list(myHome.getParent())) {
                 slot = Math.max(0, dirs.filter(p -> p.getFileName().toString().contains("-CLON-")).count() - 1) % 4;
             }
-            int x = 600 + (int) slot * 228;
+            int x = 756 + (int) slot * 189;
             String script = "tell application \"Terminal\"\n"
                     + "set t to do script \"" + shell.replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n"
                     + "set w to (first window whose selected tab is t)\n"
                     + "set custom title of w to \"ADSOA CLON " + cloneName + "\"\n"
-                    + "set bounds of w to {" + x + ", 822, " + (x + 228) + ", 982}\n"
+                    + "set font size of t to 9\n"
+                    + "set bounds of w to {" + x + ", 755, " + (x + 189) + ", 895}\n"
                     + "end tell";
             new ProcessBuilder("osascript", "-e", script)
                     .redirectErrorStream(true)

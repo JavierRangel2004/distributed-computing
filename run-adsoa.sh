@@ -57,16 +57,18 @@ peers_for() {
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
 open_window() {
-    local title="$1" cmd="$2" x="${3:--1}" y="${4:--1}" w="${5:-0}" h="${6:-0}"
-    osascript - "$title" "clear; $cmd" "$x" "$y" "$w" "$h" >/dev/null <<'APPLESCRIPT'
+    local title="$1" cmd="$2" x="${3:--1}" y="${4:--1}" w="${5:-0}" h="${6:-0}" font="${7:-0}"
+    osascript - "$title" "clear; $cmd" "$x" "$y" "$w" "$h" "$font" >/dev/null <<'APPLESCRIPT'
 on run argv
     set theTitle to item 1 of argv
     set theCommand to item 2 of argv
     set bx to (item 3 of argv) as integer
+    set fs to (item 7 of argv) as integer
     tell application "Terminal"
         set theTab to do script theCommand
         set theWindow to first window whose selected tab is theTab
         set custom title of theWindow to theTitle
+        if fs > 0 then set font size of theTab to fs
         if bx >= 0 then
             set topEdge to (item 4 of argv) as integer
             set bounds of theWindow to {bx, topEdge, bx + ((item 5 of argv) as integer), topEdge + ((item 6 of argv) as integer)}
@@ -115,15 +117,19 @@ cmd_up() {
     local J; J="$(sq "$JAVA_BIN")"
     local CD; CD="cd $(sq "$DIR")"
 
-    # Distribución para una pantalla de 1512×982 puntos: arriba el gestor (izquierda) y
-    # GUI1 (derecha); abajo la ventana del guion (izquierda) y las 8 células (derecha).
+    # Distribución para grabar en una pantalla de 1512×982 puntos, dentro de la franja
+    # y=30..895 (el video recorta barra de menú y Dock): arriba el gestor (izquierda) y
+    # GUI1 (derecha); abajo el guion con letra grande (izquierda) y las 8 células con
+    # letra chica (derecha, 2 filas); la tercera fila de la derecha es para los clones.
     # Los nodos y las terminales que lanzan las ventanas Swing quedan detrás del guion.
+    # Fondo oscuro propio detrás de todo: tapa el escritorio dentro de la franja grabada.
+    open_window "ADSOA Fondo" "printf '\\033[?25l'; clear; exec sleep 86400" 0 30 1512 865
     echo "[ADSOA] Nodos del Campo de Datos"
     local n
     for ((n = 1; n <= NODE_COUNT; n++)); do
         open_window "ADSOA Nodo N$n :$(node_port "$n")" \
             "$CD && $J -cp $(sq "$JAR") mx.edu.up.computing.ads.NodeMain --id N$n --port $(node_port "$n") --peers $(peers_for "$n")" \
-            $(( (n - 1) * 20 )) $(( 500 + (n - 1) * 20 )) 600 420
+            $(( (n - 1) * 20 )) $(( 480 + (n - 1) * 20 )) 600 400
     done
     sleep 2
 
@@ -131,13 +137,13 @@ cmd_up() {
     local g
     for g in 2 3 4 1; do
         open_window "ADSOA GUI$g (lanzador)" \
-            "$CD && $J -Dadsoa.bounds=760,25,752,470 -Dadsoa.ontop=$([ "$g" = 1 ] && echo true || echo false) -cp $(sq "$JAR") mx.edu.up.computing.adsoa.OperatorMain --name GUI$g --node-host $HOST --node-port $(node_port "$g") --min $MIN_ACKS --control-port $((7200 + g))" \
-            100 520 500 300
+            "$CD && $J -Dadsoa.bounds=756,30,756,440 -Dadsoa.ontop=$([ "$g" = 1 ] && echo true || echo false) -cp $(sq "$JAR") mx.edu.up.computing.adsoa.OperatorMain --name GUI$g --node-host $HOST --node-port $(node_port "$g") --min $MIN_ACKS --control-port $((7200 + g))" \
+            100 500 500 300
         sleep 1
     done
     open_window "ADSOA Gestor (lanzador)" \
-        "$CD && $J -Dadsoa.bounds=0,25,760,470 -Dadsoa.ontop=true -cp $(sq "$JAR") mx.edu.up.computing.adsoa.ManagerMain --node-host $HOST --node-port 6101 --repo $(sq "$REPO") --control-port 7300" \
-        100 520 500 300
+        "$CD && $J -Dadsoa.bounds=0,30,756,440 -Dadsoa.ontop=true -cp $(sq "$JAR") mx.edu.up.computing.adsoa.ManagerMain --node-host $HOST --node-port 6101 --repo $(sq "$REPO") --control-port 7300" \
+        100 500 500 300
 
     echo "[ADSOA] Células madre (vacías)"
     local c i=0
@@ -148,18 +154,18 @@ cmd_up() {
             local home="$RUNTIME/cells/$name"
             open_window "ADSOA Célula $name" \
                 "$CD && ADSOA_CLONE_TERMINAL=1 $J -cp $(sq "$home/celula.jar") mx.edu.up.computing.adsoa.CellMain --home $(sq "$home")" \
-                $(( 600 + (i % 4) * 228 )) $(( 500 + (i / 4) * 161 )) 228 160
+                $(( 756 + (i % 4) * 189 )) $(( 475 + (i / 4) * 140 )) 189 140 9
             i=$((i + 1))
         done
     done
     osascript -e 'tell application "Terminal" to activate' >/dev/null 2>&1 || true
     echo "[ADSOA] Listo. Gestor → 'Consultar topología' y luego dar de alta servicios."
-    echo "        Demo guiada: bash run-adsoa.sh demo (los clones abren su ventana en la tercera fila)"
+    echo "        Demo guiada: bash run-adsoa.sh demo (los clones abren su ventana en la fila de abajo a la derecha)"
 }
 
 cmd_demo() {
     mkdir -p "$RUNTIME"
-    open_window "ADSOA Guion de la demo" "cd $(sq "$DIR") && bash demo-adsoa.sh 2>&1 | tee runtime/guion.log" 0 500 600 482
+    open_window "ADSOA Guion de la demo" "cd $(sq "$DIR") && ADSOA_PAUSE=${ADSOA_PAUSE:-4} bash demo-adsoa.sh 2>&1 | tee runtime/guion.log" 0 475 756 420 14
     osascript -e 'tell application "Terminal" to activate' >/dev/null 2>&1 || true
 }
 
