@@ -16,6 +16,7 @@ package mx.edu.up.computing.ads;
  * PING / PONG_NODE / PONG_CELL: consulta de topología del gestor.
  * SVC_INSTALL / SVC_REMOVE / SVC_DISABLE / SVC_ENABLE / SVC_RESULT: gestión de microservicios.
  * ALERT: alerta de una GUI al monitor tras agotar reintentos.
+ * RESULT_ACK: la GUI confirma a la célula que aceptó su primer resultado.
  */
 public enum AdsMessageType {
     HELLO_NODE,
@@ -44,7 +45,8 @@ public enum AdsMessageType {
     SVC_DISABLE,
     SVC_ENABLE,
     SVC_RESULT,
-    ALERT;
+    ALERT,
+    RESULT_ACK;
 
     public static AdsMessageType fromString(String raw) {
         if (raw == null) {

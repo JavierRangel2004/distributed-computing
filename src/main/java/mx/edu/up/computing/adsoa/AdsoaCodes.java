@@ -13,6 +13,7 @@ import mx.edu.up.computing.ads.AdsService;
  * <table>
  *   <tr><th>Código</th><th>Significado</th></tr>
  *   <tr><td>1–4</td><td>Solicitud SUM, SUB, MUL, DIV</td></tr>
+ *   <tr><td>97</td><td>Confirmación de entrega del resultado (RESULT_ACK)</td></tr>
  *   <tr><td>98</td><td>Acuse de recibido (ACK)</td></tr>
  *   <tr><td>99</td><td>Resultado de una operación</td></tr>
  *   <tr><td>100 / 101 / 102</td><td>PING de topología / PONG de nodo / PONG de célula</td></tr>
@@ -28,6 +29,7 @@ public final class AdsoaCodes {
     public static final String SUB_REQ = "2";
     public static final String MUL_REQ = "3";
     public static final String DIV_REQ = "4";
+    public static final String RESULT_ACK = "97";
     public static final String ACK = "98";
     public static final String RESULT = "99";
     public static final String PING = "100";
@@ -77,6 +79,7 @@ public final class AdsoaCodes {
             case MUL_REQ -> MUL_REQ;
             case DIV_REQ -> DIV_REQ;
             case SUM_RES, SUB_RES, MUL_RES, DIV_RES -> RESULT;
+            case RESULT_ACK -> RESULT_ACK;
             case ACK -> ACK;
             case PING -> PING;
             case PONG_NODE -> PONG_NODE;

@@ -53,6 +53,7 @@ public final class Cell implements AutoCloseable {
         final AdsMessage request;
         AdsMessage result;
         boolean durableResult;
+        boolean delivered;
         Stored(AdsMessage request) { this.request = request; }
     }
 
@@ -163,6 +164,15 @@ public final class Cell implements AutoCloseable {
                 return;
             }
             switch (msg.getContentCode()) {
+                case AdsoaCodes.RESULT_ACK -> {
+                    if (!huella.equals(msg.getHuellaDestino())) return;
+                    Stored stored = events.get(msg.getEvento());
+                    if (stored == null || stored.delivered) return;
+                    msg.setStatus("ENTREGADO");
+                    append(msg);
+                    stored.delivered = true;
+                    logger.event("ENTREGA", "Resultado entregado para evento " + Huella.corta(msg.getEvento()));
+                }
                 case AdsoaCodes.CELL_STATUS -> registry.offer(msg);
                 case AdsoaCodes.CLONE_CLAIM -> healing.onClaim(msg);
                 case AdsoaCodes.PING -> {
@@ -277,6 +287,10 @@ public final class Cell implements AutoCloseable {
                     if (stored == null) throw new IOException("Resultado sin solicitud en la bitácora");
                     stored.result = msg;
                     stored.durableResult = true;
+                } else if (AdsoaCodes.RESULT_ACK.equals(msg.getContentCode())) {
+                    Stored stored = events.get(msg.getEvento());
+                    if (stored == null) throw new IOException("Entrega sin solicitud en la bitácora");
+                    stored.delivered = true;
                 }
                 validBytes = next;
             }

@@ -191,6 +191,12 @@ public final class OperatorClient implements AutoCloseable {
             operation.resolvingName = message.getOriginId();
             operation.resolvingHuella = message.getHuella();
             log("Primer resultado de " + message.getOriginId() + ": " + message.getTexto());
+            AdsMessage resultAck = AdsMessage.create(AdsMessageType.RESULT_ACK);
+            resultAck.setEvento(operation.evento);
+            resultAck.setHuella(huella);
+            resultAck.setHuellaDestino(operation.resolvingHuella);
+            resultAck.setService(operation.service.name());
+            link.send(resultAck);
         }
         if (!completeIfReady(operation)) publish(operation);
     }

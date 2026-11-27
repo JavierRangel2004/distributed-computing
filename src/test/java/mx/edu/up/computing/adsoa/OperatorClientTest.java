@@ -32,6 +32,7 @@ class OperatorClientTest {
             assertTrue(other.operations().isEmpty());
             assertNotEquals(gui.huella(), other.huella());
             assertTrue(java.nio.file.Files.readString(history.resolve("GUI1.jsonl")).contains(evento));
+            scenario.assertResultAcknowledgement(evento, gui.huella(), view.resolvingCellHuella());
         }
     }
 
@@ -51,6 +52,8 @@ class OperatorClientTest {
             await(() -> gui.operation(evento).state() == OperatorClient.State.FALLIDA);
             assertEquals(3, gui.operation(evento).intento());
             assertTrue(gui.duplicateMessages() > 0);
+            scenario.assertResultAcknowledgement(evento, gui.huella(),
+                    gui.operation(evento).resolvingCellHuella());
         }
     }
 
@@ -66,6 +69,8 @@ class OperatorClientTest {
         final List<CellLink> cells = new ArrayList<>();
         final List<OperatorClient> guis = new ArrayList<>();
         final List<AdsMessage> requests = new CopyOnWriteArrayList<>();
+        final List<String> cellHuellas = new ArrayList<>();
+        final List<List<AdsMessage>> resultAcknowledgements = new ArrayList<>();
 
         Scenario(int count) throws Exception {
             try (ServerSocket socket = new ServerSocket(0)) { port = socket.getLocalPort(); }
@@ -74,7 +79,15 @@ class OperatorClientTest {
             for (int i = 0; i < count; i++) {
                 String name = "SERVIDOR" + i;
                 CellLink[] holder = new CellLink[1];
-                holder[0] = new CellLink(name, Huella.nueva(null), AdsRole.SERVER, "127.0.0.1", port, request -> {
+                String cellHuella = Huella.nueva(null);
+                List<AdsMessage> received = new CopyOnWriteArrayList<>();
+                cellHuellas.add(cellHuella);
+                resultAcknowledgements.add(received);
+                holder[0] = new CellLink(name, cellHuella, AdsRole.SERVER, "127.0.0.1", port, request -> {
+                    if (request.getTypeEnum() == AdsMessageType.RESULT_ACK) {
+                        received.add(request);
+                        return;
+                    }
                     AdsService service = AdsoaCodes.serviceOfRequestCode(request.getContentCode());
                     if (service != AdsService.SUM) return;
                     requests.add(request);
@@ -107,6 +120,26 @@ class OperatorClientTest {
         }
 
         boolean connected() { return cells.stream().allMatch(CellLink::isConnected); }
+
+        void assertResultAcknowledgement(String evento, String guiHuella, String acceptedHuella) throws Exception {
+            await(() -> resultAcknowledgements.stream().allMatch(messages ->
+                    messages.stream().anyMatch(message -> evento.equals(message.getEvento()))));
+            for (int i = 0; i < cells.size(); i++) {
+                String cellHuella = cellHuellas.get(i);
+                List<AdsMessage> messages = resultAcknowledgements.get(i).stream()
+                        .filter(message -> evento.equals(message.getEvento())).toList();
+                assertEquals(1, messages.size(), "Una sola confirmación difundida por evento");
+                AdsMessage acknowledgement = messages.getFirst();
+                assertEquals("97", acknowledgement.getContentCode());
+                assertEquals(guiHuella, acknowledgement.getHuella());
+                assertEquals(acceptedHuella, acknowledgement.getHuellaDestino());
+                assertEquals("SUM", acknowledgement.getService());
+                long addressed = messages.stream()
+                        .filter(message -> cellHuella.equals(message.getHuellaDestino())).count();
+                assertEquals(cellHuella.equals(acceptedHuella) ? 1L : 0L, addressed,
+                        "Solo la célula cuyo resultado fue aceptado recibe una confirmación dirigida a ella");
+            }
+        }
 
         @Override public void close() {
             guis.forEach(OperatorClient::close);

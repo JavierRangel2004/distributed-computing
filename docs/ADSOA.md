@@ -49,6 +49,7 @@ Otros campos: `service`, `operandA/B`, `result`, `status`, `error`, `intento`, `
 | `2` | `SUB_REQ`, resta y operandos | GUI → células con SUB activo |
 | `3` | `MUL_REQ`, multiplicación y operandos | GUI → células con MUL activo |
 | `4` | `DIV_REQ`, división y operandos | GUI → células con DIV activo |
+| `97` | `RESULT_ACK`, evento, huella GUI, destino célula y servicio | GUI → célula cuyo resultado aceptó |
 | `98` | `ACK`, evento, huella de célula y destino GUI | Célula → GUI solicitante |
 | `99` | `*_RES`, resultado o error, evento y destino GUI | Célula → GUI solicitante |
 | `100` | `PING`, evento de consulta | Gestor/GUI → nodos y células |
@@ -78,6 +79,8 @@ Otros campos: `service`, `operandA/B`, `result`, `status`, `error`, `intento`, `
 Una célula con el servicio activo y su JAR registra la solicitud en `<home>/data/eventos.jsonl` y ejecuta `FileChannel.force(true)` **antes del ACK 98**. Luego carga el servicio, calcula, guarda el resultado y responde 99 con `huellaDestino` de la GUI. El ACK confirma recepción durable, no ejecución exitosa.
 
 Para un evento ya conocido, reenvía acuse y resultado almacenado sin ejecutar de nuevo. Al reiniciar, reconstruye solicitudes/resultados del diario y retoma las solicitudes pendientes al reconectarse. Si cayó después del cálculo pero antes de persistir el resultado, puede recalcular: la aritmética es idempotente. El resultado durable se reutiliza. Se descarta una última línea incompleta; corrupción en un registro completo produce error, no una recuperación ficticia.
+
+Al aceptar el primer resultado propio, la GUI difunde una sola confirmación `RESULT_ACK` (97) por evento, con su huella, el servicio y `huellaDestino` de la célula elegida; los duplicados no generan otra. Solo esa célula, si conoce el evento en su diario, anexa un registro durable `ENTREGADO` con fsync y etiqueta de bitácora `ENTREGA`, sin responder al acuse. Un reintento posterior conserva el comportamiento anterior: reenvía ACK 98 y el resultado cacheado, sin recalcular.
 
 ```mermaid
 sequenceDiagram
