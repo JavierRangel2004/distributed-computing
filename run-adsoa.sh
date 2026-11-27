@@ -152,8 +152,9 @@ cmd_up() {
             local name="N$n-C$c"
             prepare_cell "$name" "N$n" "$(node_port "$n")"
             local home="$RUNTIME/cells/$name"
+            # exec conserva la JVM como proceso de la ventana; tee solo duplica su salida.
             open_window "ADSOA Célula $name" \
-                "$CD && ADSOA_CLONE_TERMINAL=1 $J -cp $(sq "$home/celula.jar") mx.edu.up.computing.adsoa.CellMain --home $(sq "$home")" \
+                "$CD && ADSOA_CLONE_TERMINAL=1 exec $J -cp $(sq "$home/celula.jar") mx.edu.up.computing.adsoa.CellMain --home $(sq "$home") > >(tee -a $(sq "$home/logs/celula.log")) 2>&1" \
                 $(( 756 + (i % 4) * 189 )) $(( 475 + (i / 4) * 140 )) 189 140 9
             i=$((i + 1))
         done

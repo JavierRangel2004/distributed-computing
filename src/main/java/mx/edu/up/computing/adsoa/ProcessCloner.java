@@ -48,7 +48,9 @@ public final class ProcessCloner implements Cloner {
                 && System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac")) {
             String shell = "cd " + shellQuote(System.getProperty("user.dir"))
                     + " && printf '%s\\n' " + shellQuote("CLON " + cloneName) + " && exec "
-                    + String.join(" ", command.stream().map(ProcessCloner::shellQuote).toList());
+                    + String.join(" ", command.stream().map(ProcessCloner::shellQuote).toList())
+                    // La JVM reemplaza el shell; tee termina al cerrarse la salida de Java.
+                    + " > >(tee -a " + shellQuote(home.resolve("logs/celula.log").toString()) + ") 2>&1";
             // Fila reservada para clones en la distribución del lanzador (abajo a la derecha).
             long slot;
             try (var dirs = Files.list(myHome.getParent())) {

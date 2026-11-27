@@ -225,6 +225,8 @@ public final class ManagerUi extends JFrame implements ManagerClient.Listener {
         table.clearSelection();
         model.setRowCount(0);
         rowCells.clear();
+        Set<String> serviceHuellas = new HashSet<>();
+        for (ManagerClient.CellInfo cell : topology.cells()) serviceHuellas.add(cell.huella());
         for (ManagerClient.NodeInfo node : topology.nodes()) {
             rowCells.add(null);
             model.addRow(new Object[]{"Nodo " + node.id() + " :" + node.port(), "", "", "", String.join(", ", node.pares())});
@@ -236,6 +238,16 @@ public final class ManagerUi extends JFrame implements ManagerClient.Listener {
                 model.addRow(new Object[]{"    " + cell.name(), Huella.corta(cell.huella()),
                         services.isEmpty() ? "Sin servicios" : services, cell.alive() ? "VIVA" : "CAÍDA", cell.home()});
                 if (selected.contains(cell.huella()) && cell.alive()) table.addRowSelectionInterval(rowCells.size() - 1, rowCells.size() - 1);
+            }
+            // PONG_NODE incluye también las GUI y el gestor, que no emiten PONG_CELL.
+            // Su estado es el del último PONG del nodo, no un latido de servicios.
+            Set<String> registeredHuellas = new HashSet<>();
+            for (String registered : node.cells()) {
+                String[] parts = registered.split("\\|", 3);
+                if (parts.length != 3 || serviceHuellas.contains(parts[0]) || !registeredHuellas.add(parts[0])) continue;
+                rowCells.add(null); // Una GUI no puede ser destinataria de órdenes de servicio.
+                model.addRow(new Object[]{"    " + parts[1] + " [" + parts[2] + "]", Huella.corta(parts[0]),
+                        "—", "CONECTADA (último PONG)", ""});
             }
         }
         counts.setText(String.join("    ·    ", java.util.Arrays.stream(AdsService.values())

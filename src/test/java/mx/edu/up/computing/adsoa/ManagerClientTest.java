@@ -43,15 +43,19 @@ class ManagerClientTest {
             jar.flush();
         }
         AdsNode node = new AdsNode("N-PRUEBA", port, List.of());
+        String guiHuella = Huella.nueva(null);
+        CellLink gui = new CellLink("GUI-PRUEBA", guiHuella, AdsRole.GUI, "127.0.0.1", port,
+                message -> { }, new AdsLogger("PRUEBA/GUI"));
         try (FakeCell first = new FakeCell("N1-C1", port);
              FakeCell second = new FakeCell("N1-C2", port);
              ManagerClient manager = new ManagerClient("127.0.0.1", port, repo)) {
             node.start();
             first.link.start();
             second.link.start();
+            gui.start();
             manager.start();
             await(() -> first.link.isConnected() && second.link.isConnected() && manager.isConnected()
-                    && node.cellCount() == 3);
+                    && gui.isConnected() && node.cellCount() == 4);
 
             ManagerClient.Topology topology = manager.ping();
             assertEquals(1, topology.nodes().size());
@@ -60,6 +64,12 @@ class ManagerClientTest {
             assertEquals(2, topology.cells().size());
             assertEquals(List.of("N1-C1", "N1-C2"), topology.cells().stream().map(ManagerClient.CellInfo::name).toList());
             assertTrue(topology.cells().stream().allMatch(ManagerClient.CellInfo::alive));
+            assertTrue(topology.nodes().getFirst().cells().contains(guiHuella + "|GUI-PRUEBA|GUI"),
+                    "La topología conserva la GUI registrada en el PONG del nodo");
+            assertTrue(topology.nodes().getFirst().cells().contains(manager.huella() + "|GESTOR|GUI"),
+                    "El gestor aparece en su propio nodo con rol GUI");
+            assertTrue(topology.liveCounts().values().stream().allMatch(count -> count == 0),
+                    "Las GUI no alteran los contadores de servicios");
             assertEquals(List.of(first.huella), manager.resolveNames("N1-C1"));
 
             String event = manager.install("SUM", List.of(first.huella));
@@ -85,6 +95,7 @@ class ManagerClientTest {
             await(() -> manager.events().stream().anyMatch(e -> "ALERT".equals(e.type()))
                     && manager.events().stream().anyMatch(e -> "CLONE_CLAIM".equals(e.type())));
         } finally {
+            gui.stop();
             node.stop();
             if (previousRoot == null) System.clearProperty("ads.persistence.root");
             else System.setProperty("ads.persistence.root", previousRoot);
