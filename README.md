@@ -1,3 +1,22 @@
+## Proyecto final — ADSOA (protocolos 3–6)
+
+Extensión del Campo de Datos del segundo parcial con **foliado durable**, **microservicios JAR cargados por solicitud**, **autorrecuperación gradual** y **gestor Swing** para consultar topología y administrar servicios en línea. La demo inicia 4 nodos, 8 células madre vacías, 4 GUI y un gestor, en procesos independientes.
+
+Inicio rápido (macOS, JDK 21+, Maven 3.9+):
+
+```bash
+bash run-adsoa.sh build
+bash run-adsoa.sh up
+bash demo-adsoa.sh
+bash run-adsoa.sh down
+```
+
+**Atención:** `up` reinicia la demostración borrando `runtime/cells/` y `data/adsoa/`; respaldar la evidencia antes de repetirlo. No ejecutar simultáneamente los lanzadores del parcial 2.
+
+Arquitectura, mensajes, parámetros, pruebas y límites: **[docs/ADSOA.md](docs/ADSOA.md)**.
+
+---
+
 # Calculadora Distribuida ADS — Campo de Datos en Malla Completa
 
 **Asignatura:** Cómputo Distribuido (9no Semestre — LIDCI21)  

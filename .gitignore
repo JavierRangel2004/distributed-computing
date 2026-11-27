@@ -7,3 +7,5 @@ logs/
 .idea/
 *.iml
 .vscode/
+runtime/
+data/adsoa/

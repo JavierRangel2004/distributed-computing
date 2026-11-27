@@ -3,6 +3,8 @@ package mx.edu.up.computing.ads;
 import com.google.gson.Gson;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -25,6 +27,11 @@ import java.util.UUID;
  *   <li>operandA, operandB, result, status, error.</li>
  *   <li>createdAt / expiresAt: timestamps en milisegundos epoch.</li>
  *   <li>hopCount:       contador de saltos (solo observabilidad).</li>
+ *   <li>Proyecto final (ADSOA; Gson omite los null, así que el sobre del parcial 2
+ *       no cambia): evento (hash único por operación, igual en reintentos),
+ *       huella (célula emisora), huellaDestino / huellasDestino (GUI o células a las
+ *       que va dirigido), intento, servicios (servicio → ACTIVO/INACTIVO),
+ *       payload (bytes del .jar en Base64), texto, celulas y pares (topología).</li>
  * </ul>
  *
  * La clase es un POJO mutable con getters/setters porque Gson la serializa por reflexión
@@ -59,6 +66,16 @@ public class AdsMessage {
     private Long createdAt;
     private Long expiresAt;
     private Integer hopCount;
+    private String evento;
+    private String huella;
+    private String huellaDestino;
+    private List<String> huellasDestino;
+    private Integer intento;
+    private Map<String, String> servicios;
+    private String payload;
+    private String texto;
+    private List<String> celulas;
+    private List<String> pares;
 
     public AdsMessage() {
     }
@@ -175,4 +192,34 @@ public class AdsMessage {
 
     public Integer getHopCount() { return hopCount; }
     public void setHopCount(Integer hopCount) { this.hopCount = hopCount; }
+
+    public String getEvento() { return evento; }
+    public void setEvento(String evento) { this.evento = evento; }
+
+    public String getHuella() { return huella; }
+    public void setHuella(String huella) { this.huella = huella; }
+
+    public String getHuellaDestino() { return huellaDestino; }
+    public void setHuellaDestino(String huellaDestino) { this.huellaDestino = huellaDestino; }
+
+    public List<String> getHuellasDestino() { return huellasDestino; }
+    public void setHuellasDestino(List<String> huellasDestino) { this.huellasDestino = huellasDestino; }
+
+    public Integer getIntento() { return intento; }
+    public void setIntento(Integer intento) { this.intento = intento; }
+
+    public Map<String, String> getServicios() { return servicios; }
+    public void setServicios(Map<String, String> servicios) { this.servicios = servicios; }
+
+    public String getPayload() { return payload; }
+    public void setPayload(String payload) { this.payload = payload; }
+
+    public String getTexto() { return texto; }
+    public void setTexto(String texto) { this.texto = texto; }
+
+    public List<String> getCelulas() { return celulas; }
+    public void setCelulas(List<String> celulas) { this.celulas = celulas; }
+
+    public List<String> getPares() { return pares; }
+    public void setPares(List<String> pares) { this.pares = pares; }
 }

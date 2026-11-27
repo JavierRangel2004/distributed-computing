@@ -366,14 +366,19 @@ public class AdsNode {
                 logger.warn("DROP_BAD_TYPE", "type=" + msg.getType() + " from=" + sourceId);
                 return;
             }
-            // RECV observado en este nodo (antes de cualquier filtro).
-            logger.event("RECV",
-                    "mid=" + msg.getMessageId() + " type=" + msg.getType()
-                            + " code=" + (msg.getContentCode() == null ? "-" : msg.getContentCode())
-                            + " from=" + sourceId + " hop=" + msg.getHopCount());
+            // RECV observado en este nodo (antes de cualquier filtro). Los latidos
+            // CELL_STATUS del proyecto final se reenvían sin bitácora para no
+            // inundar la consola del nodo (llegan cada segundo de cada célula).
+            boolean quiet = type == AdsMessageType.CELL_STATUS;
+            if (!quiet) {
+                logger.event("RECV",
+                        "mid=" + msg.getMessageId() + " type=" + msg.getType()
+                                + " code=" + (msg.getContentCode() == null ? "-" : msg.getContentCode())
+                                + " from=" + sourceId + " hop=" + msg.getHopCount());
+            }
             if (msg.isExpired()) {
                 dedup.recordExpired();
-                logger.event("DROP_EXPIRED",
+                if (!quiet) logger.event("DROP_EXPIRED",
                         "messageId=" + msg.getMessageId() + " type=" + type + " from=" + sourceId);
                 return;
             }
@@ -383,7 +388,7 @@ public class AdsNode {
                 return;
             }
             if (!dedup.tryRegister(mid)) {
-                logger.event("DROP_DUPLICATE",
+                if (!quiet) logger.event("DROP_DUPLICATE",
                         "messageId=" + mid + " type=" + msg.getType() + " from=" + sourceId);
                 return;
             }
@@ -404,6 +409,7 @@ public class AdsNode {
                     return;
                 }
                 case ERROR -> logger.warn("REMOTE_ERROR", msg.getError());
+                case PING -> replyPong(msg);
                 default -> { /* sigue flujo normal */ }
             }
 
@@ -413,6 +419,37 @@ public class AdsNode {
             logger.error("RELAY_FAIL",
                     "Excepción procesando mensaje de " + sourceId + ": " + t.getMessage(), t);
         }
+    }
+
+    /**
+     * Protocolo de topología del proyecto final: el nodo contesta un PING con
+     * su identidad, sus pares vivos y las células conectadas localmente
+     * ({@code huella|nombre|rol}). El PING se sigue reenviando para que los
+     * demás nodos y las células respondan también. El PONG sale con un
+     * messageId propio registrado en el dedup para que su eco se descarte.
+     */
+    private void replyPong(AdsMessage ping) {
+        AdsMessage pong = AdsMessage.create(AdsMessageType.PONG_NODE);
+        pong.setContentCode(mx.edu.up.computing.adsoa.AdsoaCodes.PONG_NODE);
+        pong.setOriginId(nodeId);
+        pong.setInstanceId(nodeId);
+        pong.setSenderId(nodeId);
+        pong.setSenderRole(AdsRole.NODE.name());
+        pong.setNodeId(nodeId);
+        pong.setPort(port);
+        pong.setEvento(ping.getEvento());
+        pong.setHuellaDestino(ping.getHuella());
+        pong.setPares(activePeerIds());
+        List<String> cells = new ArrayList<>();
+        for (String cellId : cellConnections.keySet()) {
+            cells.add(cellId + "|" + cellNodes.getOrDefault(cellId, "?") + "|"
+                    + cellRoles.getOrDefault(cellId, AdsRole.SERVER));
+        }
+        pong.setCelulas(cells);
+        dedup.tryRegister(pong.getMessageId());
+        logger.event("PONG", "evento=" + ping.getEvento() + " pares=" + pong.getPares().size()
+                + " celulas=" + cells.size());
+        forwardEverywhere(null, pong, nodeId);
     }
 
     /**
@@ -450,7 +487,11 @@ public class AdsNode {
         }
         // Log de relay aceptado (no sólo para drops). Esto cumple el requisito
         // del PDF de "recorrido observable en consola/bitácora" sin añadir
-        // telemetría abstracta: queda en los logs por mensaje.
+        // telemetría abstracta: queda en los logs por mensaje. Los latidos
+        // CELL_STATUS del proyecto final se reenvían en silencio.
+        if ("CELL_STATUS".equals(msg.getType())) {
+            return;
+        }
         logger.event("RELAY",
                 "mid=" + msg.getMessageId() + " type=" + msg.getType()
                         + " code=" + (msg.getContentCode() == null ? "-" : msg.getContentCode())
