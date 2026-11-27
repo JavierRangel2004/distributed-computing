@@ -108,6 +108,9 @@ cmd_up() {
     resolve_java
     [ -f "$JAR" ] || die "Falta $JAR: corre primero 'bash run-adsoa.sh build'."
     [ -f "$REPO/SUM.jar" ] || die "Faltan los .jar de servicios en $REPO: corre 'bash run-adsoa.sh build'."
+    if [ -n "${ADSOA_RETRY_MS:-}" ] && ! [[ "$ADSOA_RETRY_MS" =~ ^[0-9]+$ ]]; then
+        die "ADSOA_RETRY_MS debe ser un número de milisegundos."
+    fi
     local p
     for p in 6101 6102 6103 6104 7201 7202 7203 7204 7300; do
         port_busy "$p" && die "El puerto $p está ocupado; no se abre nada (bash run-adsoa.sh down)."
@@ -137,15 +140,21 @@ cmd_up() {
     local g
     for g in 2 3 4 1; do
         open_window "ADSOA GUI$g (lanzador)" \
-            "$CD && $J -Dadsoa.bounds=756,30,756,440 -Dadsoa.ontop=$([ "$g" = 1 ] && echo true || echo false) -cp $(sq "$JAR") mx.edu.up.computing.adsoa.OperatorMain --name GUI$g --node-host $HOST --node-port $(node_port "$g") --min $MIN_ACKS --control-port $((7200 + g))" \
+            "$CD && $J -Dadsoa.bounds=756,30,756,400 -Dadsoa.ontop=$([ "$g" = 1 ] && echo true || echo false) -cp $(sq "$JAR") mx.edu.up.computing.adsoa.OperatorMain --name GUI$g --node-host $HOST --node-port $(node_port "$g") --min $MIN_ACKS ${ADSOA_RETRY_MS:+--retry-ms $ADSOA_RETRY_MS} --control-port $((7200 + g))" \
             100 500 500 300
         sleep 1
     done
     open_window "ADSOA Gestor (lanzador)" \
-        "$CD && $J -Dadsoa.bounds=0,30,756,440 -Dadsoa.ontop=true -cp $(sq "$JAR") mx.edu.up.computing.adsoa.ManagerMain --node-host $HOST --node-port 6101 --repo $(sq "$REPO") --control-port 7300" \
+        "$CD && $J -Dadsoa.bounds=0,30,756,430 -Dadsoa.ontop=true -cp $(sq "$JAR") mx.edu.up.computing.adsoa.ManagerMain --node-host $HOST --node-port 6101 --repo $(sq "$REPO") --control-port 7300" \
         100 500 500 300
 
     echo "[ADSOA] Células madre (vacías)"
+    # Las 4 GUI comparten el recuadro de arriba a la derecha (el guion pasa al frente la
+    # que se nombra con el comando 'front'); las 8 células van abajo a la derecha con letra
+    # legible, y cada clon abre su ventana en la fila de abajo (ADSOA_CLONE_SLOTS): primero
+    # sobre N3-C1 y N4-C1 (las que derriba el guion) y después sobre N3-C2 y N4-C2, que siguen
+    # vivas pero ya no se comentan en la demo; el quinto clon queda escalonado sobre el primero.
+    local slots="756,662,189,232;1134,662,189,232;945,662,189,232;1323,662,189,232;756,690,189,204"
     local c i=0
     for ((n = 1; n <= NODE_COUNT; n++)); do
         for ((c = 1; c <= CELLS_PER_NODE; c++)); do
@@ -154,8 +163,8 @@ cmd_up() {
             local home="$RUNTIME/cells/$name"
             # exec conserva la JVM como proceso de la ventana; tee solo duplica su salida.
             open_window "ADSOA Célula $name" \
-                "$CD && ADSOA_CLONE_TERMINAL=1 exec $J -cp $(sq "$home/celula.jar") mx.edu.up.computing.adsoa.CellMain --home $(sq "$home") > >(tee -a $(sq "$home/logs/celula.log")) 2>&1" \
-                $(( 756 + (i % 4) * 189 )) $(( 475 + (i / 4) * 140 )) 189 140 9
+                "$CD && ADSOA_CLONE_TERMINAL=1 ADSOA_CLONE_SLOTS='$slots' ADSOA_CLONE_FONT=11 exec $J -cp $(sq "$home/celula.jar") mx.edu.up.computing.adsoa.CellMain --home $(sq "$home") > >(tee -a $(sq "$home/logs/celula.log")) 2>&1" \
+                $(( 756 + (i % 4) * 189 )) $(( 430 + (i / 4) * 232 )) 189 232 11
             i=$((i + 1))
         done
     done
@@ -166,7 +175,7 @@ cmd_up() {
 
 cmd_demo() {
     mkdir -p "$RUNTIME"
-    open_window "ADSOA Guion de la demo" "cd $(sq "$DIR") && ADSOA_PAUSE=${ADSOA_PAUSE:-4} bash demo-adsoa.sh 2>&1 | tee runtime/guion.log" 0 475 756 420 14
+    open_window "ADSOA Guion de la demo" "cd $(sq "$DIR") && ADSOA_PAUSE=${ADSOA_PAUSE:-4} bash demo-adsoa.sh 2>&1 | tee runtime/guion.log" 0 460 756 435 16
     osascript -e 'tell application "Terminal" to activate' >/dev/null 2>&1 || true
 }
 

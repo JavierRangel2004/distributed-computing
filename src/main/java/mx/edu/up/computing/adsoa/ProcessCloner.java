@@ -51,18 +51,35 @@ public final class ProcessCloner implements Cloner {
                     + String.join(" ", command.stream().map(ProcessCloner::shellQuote).toList())
                     // La JVM reemplaza el shell; tee termina al cerrarse la salida de Java.
                     + " > >(tee -a " + shellQuote(home.resolve("logs/celula.log").toString()) + ") 2>&1";
-            // Fila reservada para clones en la distribución del lanzador (abajo a la derecha).
-            long slot;
+            // Posición de la ventana del clon: ADSOA_CLONE_SLOTS="x,y,w,h;x,y,w,h;..." (el lanzador
+            // pone los huecos de las células que se van a derribar); por defecto, la fila de abajo.
+            long count;
             try (var dirs = Files.list(myHome.getParent())) {
-                slot = Math.max(0, dirs.filter(p -> p.getFileName().toString().contains("-CLON-")).count() - 1) % 4;
+                count = Math.max(0, dirs.filter(p -> p.getFileName().toString().contains("-CLON-")).count() - 1);
             }
-            int x = 756 + (int) slot * 189;
+            // Un valor visual inválido nunca debe impedir el arranque del clon: se usa el predeterminado.
+            String defaults = "756,755,189,140;945,755,189,140;1134,755,189,140;1323,755,189,140";
+            int[] box;
+            try {
+                String[] list = System.getenv().getOrDefault("ADSOA_CLONE_SLOTS", defaults).split(";");
+                box = parseBox(list[(int) (count % list.length)]);
+            } catch (RuntimeException e) {
+                String[] list = defaults.split(";");
+                box = parseBox(list[(int) (count % list.length)]);
+            }
+            int x = box[0], y = box[1], w = box[2], h = box[3];
+            int font;
+            try {
+                font = Integer.parseInt(System.getenv().getOrDefault("ADSOA_CLONE_FONT", "9").trim());
+            } catch (NumberFormatException e) {
+                font = 9;
+            }
             String script = "tell application \"Terminal\"\n"
                     + "set t to do script \"" + shell.replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n"
                     + "set w to (first window whose selected tab is t)\n"
                     + "set custom title of w to \"ADSOA CLON " + cloneName + "\"\n"
-                    + "set font size of t to 9\n"
-                    + "set bounds of w to {" + x + ", 755, " + (x + 189) + ", 895}\n"
+                    + "set font size of t to " + font + "\n"
+                    + "set bounds of w to {" + x + ", " + y + ", " + (x + w) + ", " + (y + h) + "}\n"
                     + "end tell";
             new ProcessBuilder("osascript", "-e", script)
                     .redirectErrorStream(true)
@@ -80,6 +97,16 @@ public final class ProcessCloner implements Cloner {
                     .start().getOutputStream().close();
         }
         return home.toString();
+    }
+
+    /** "x,y,ancho,alto" → enteros; lanza excepción si el texto no tiene cuatro números positivos. */
+    private static int[] parseBox(String text) {
+        String[] p = text.split(",");
+        if (p.length != 4) throw new IllegalArgumentException("Hueco inválido: " + text);
+        int[] box = new int[4];
+        for (int i = 0; i < 4; i++) box[i] = Integer.parseInt(p[i].trim());
+        if (box[2] <= 0 || box[3] <= 0) throw new IllegalArgumentException("Hueco inválido: " + text);
+        return box;
     }
 
     private static String shellQuote(String value) {

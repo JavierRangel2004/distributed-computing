@@ -13,11 +13,14 @@ import java.util.concurrent.CountDownLatch;
 public final class OperatorMain {
     private OperatorMain() { }
 
+    /** Ventana de la GUI (null sin pantalla); la usan los comandos front/back del control local. */
+    private static volatile OperatorUi window;
+
     public static void main(String[] args) throws Exception {
         Map<String, String> options = parse(args);
         if (options.containsKey("help")) {
             System.out.println("OperatorMain --name GUI1 --node-host 127.0.0.1 --node-port 6101 "
-                    + "[--min 3 | --min SUM=3,DIV=2] [--control-port 7201] [--x 0 --y 0] [--headless]");
+                    + "[--min 3 | --min SUM=3,DIV=2] [--retry-ms 8000] [--control-port 7201] [--x 0 --y 0] [--headless]");
             return;
         }
         String name = options.getOrDefault("name", "GUI1");
@@ -26,6 +29,9 @@ public final class OperatorMain {
         OperatorClient client = new OperatorClient(name, host, port);
         EnumMap<AdsService, Integer> minimums = minimums(options.getOrDefault("min", "3"));
         minimums.forEach(client::setMinimum);
+        if (options.containsKey("retry-ms")) {
+            client.setRetryPolicy(Long.parseLong(options.get("retry-ms")), AdsoaConstants.MAX_RETRIES);
+        }
         Integer controlPort = options.containsKey("control-port") ? port(options.get("control-port")) : null;
         Integer x = options.containsKey("x") ? Integer.parseInt(options.get("x")) : null;
         Integer y = options.containsKey("y") ? Integer.parseInt(options.get("y")) : null;
@@ -40,6 +46,7 @@ public final class OperatorMain {
                 OperatorUi ui = new OperatorUi(client);
                 if (x != null || y != null) ui.setLocation(x == null ? 0 : x, y == null ? 0 : y);
                 ui.setVisible(true);
+                window = ui;
                 client.start();
             });
         }
@@ -49,6 +56,16 @@ public final class OperatorMain {
         String[] words = line.trim().split("\\s+");
         String command = words[0].toLowerCase(Locale.ROOT);
         if ("status".equals(command) && words.length == 1) return client.summary();
+        if (("front".equals(command) || "back".equals(command)) && words.length == 1) {
+            OperatorUi ui = window;
+            if (ui == null) return "ERROR sin ventana";
+            boolean front = "front".equals(command);
+            SwingUtilities.invokeLater(() -> {
+                ui.setAlwaysOnTop(front);
+                if (front) ui.toFront(); else ui.toBack();
+            });
+            return "OK " + command;
+        }
         if ("op".equals(command) && words.length == 4) {
             return "OK evento=" + client.enqueue(service(words[1]), Double.parseDouble(words[2]), Double.parseDouble(words[3]));
         }
@@ -68,7 +85,7 @@ public final class OperatorMain {
             client.setMinimum(service, Integer.parseInt(words[2]));
             return "OK " + service + " mínimo=" + client.minimum(service);
         }
-        return "ERROR Comandos: op SUM 10 5 | burst SUM 5 | min SUM 3 | status";
+        return "ERROR Comandos: op SUM 10 5 | burst SUM 5 | min SUM 3 | status | front | back";
     }
 
     private static Map<String, String> parse(String[] args) {
@@ -79,7 +96,7 @@ public final class OperatorMain {
             String key = option.substring(2);
             switch (key) {
                 case "headless", "help" -> options.put(key, "true");
-                case "name", "node-host", "node-port", "min", "control-port", "x", "y" -> {
+                case "name", "node-host", "node-port", "min", "retry-ms", "control-port", "x", "y" -> {
                     if (++i >= args.length || args[i].startsWith("--")) {
                         throw new IllegalArgumentException("Falta valor para " + option);
                     }
