@@ -4,10 +4,13 @@
 # y gestor de microservicios sobre el Campo de Datos del parcial 2 (macOS).
 #
 #   bash run-adsoa.sh build   compila (mvn package) y genera los .jar de servicios
-#   bash run-adsoa.sh up      abre la demo: 4 nodos, 8 células madre, 4 GUI y el gestor
+#   bash run-adsoa.sh up      abre nodos, una GUI y cuatro células madre por nodo
 #   bash run-adsoa.sh demo    abre la ventana del guion y corre demo-adsoa.sh (los 5 bloques)
 #   bash run-adsoa.sh down    detiene SOLO los procesos de esta demo y cierra sus ventanas
 #   bash run-adsoa.sh status  procesos vivos y puertos de la demo
+#   bash run-adsoa.sh add-node <N>          incorpora el nodo N a la malla viva
+#   bash run-adsoa.sh add-cell <nombre> <N> incorpora una célula madre vacía
+#   bash run-adsoa.sh stop-cell <nombre>    detiene su JVM con SIGTERM
 #
 # Cada componente es una JVM propia en su propia ventana de Terminal.app.
 # Las células arrancan VACÍAS (células madre): sus servicios se instalan desde el
@@ -25,15 +28,23 @@ cd "$DIR"
 JAR="target/distributed-computing-1.0.0-jar-with-dependencies.jar"
 HOST="127.0.0.1"
 BASE_PORT=6101
-NODE_COUNT=4
-CELLS_PER_NODE=2
-GUI_COUNT=4
+NODE_COUNT="${ADSOA_NODES:-4}"
+read -r -a SERVICES <<< "${ADSOA_SERVICES:-SUM SUB MUL DIV}"
+GUI_COUNT="$NODE_COUNT"
 MIN_ACKS="${ADSOA_MIN:-3}"
 RUNTIME="$DIR/runtime"
 REPO="$RUNTIME/servicios-repo"
 
 die() { echo "[ERROR] $*" >&2; exit 1; }
 sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+[[ "$NODE_COUNT" =~ ^[1-9][0-9]*$ ]] && [ "$NODE_COUNT" -le 99 ] || die "ADSOA_NODES debe estar entre 1 y 99: GUI100 usaría 7300, reservado para el gestor."
+[ "${#SERVICES[@]}" -gt 0 ] || die "ADSOA_SERVICES no puede estar vacío."
+for service in "${SERVICES[@]}"; do
+    case "$service" in SUM|SUB|MUL|DIV) ;; *) die "Servicio desconocido: $service." ;; esac
+done
+
+valid_node() { [[ "$1" =~ ^[1-9][0-9]*$ ]] && [ "$1" -le 1000 ] || die "El nodo debe ser un número entre 1 y 1000."; }
+valid_cell() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || die "Nombre de célula inválido: $1."; }
 
 resolve_java() {
     for candidate in /opt/homebrew/opt/openjdk/bin/java "$(command -v java 2>/dev/null || true)"; do
@@ -104,6 +115,74 @@ prepare_cell() {
 EOF
 }
 
+# Registro del lanzador, no coordinador del Campo de Datos: solo descubre endpoints locales.
+start_node() {
+    local n="$1" peers="$2" port; port="$(node_port "$n")"
+    mkdir -p "$RUNTIME/nodes"
+    open_window "ADSOA Nodo N$n :$port" \
+        "cd $(sq "$DIR") && $(sq "$JAVA_BIN") -cp $(sq "$JAR") mx.edu.up.computing.ads.NodeMain --id N$n --port $port --peers $(sq "$peers")" \
+        $(( (n - 1) * 20 )) $(( 480 + (n - 1) * 20 )) 600 400
+    printf '%s\n' "$port" > "$RUNTIME/nodes/N$n.port"
+}
+
+clone_slots() {
+    local width=$((756 / NODE_COUNT)) n out=""
+    # Primero N3-SUM; después N4-SUM y N1-SUM. N2-SUM cae sin necesitar clon.
+    for n in 3 4 1 2; do
+        [ "$n" -le "$NODE_COUNT" ] || continue
+        [ -z "$out" ] || out="$out;"
+        out="$out$((756 + (n - 1) * width)),430,$width,116"
+    done
+    printf '%s' "${ADSOA_CLONE_SLOTS:-$out}"
+}
+
+start_cell() {
+    local name="$1" x="$2" y="$3" width="$4" home="$RUNTIME/cells/$1" slots
+    slots="$(clone_slots)"
+    open_window "ADSOA Célula $name" \
+        "cd $(sq "$DIR") && ADSOA_CLONE_TERMINAL=1 ADSOA_CLONE_SLOTS=$(sq "$slots") ADSOA_CLONE_FONT=9 exec $(sq "$JAVA_BIN") -cp $(sq "$home/celula.jar") mx.edu.up.computing.adsoa.CellMain --home $(sq "$home") > >(tee -a $(sq "$home/logs/celula.log")) 2>&1" \
+        "$x" "$y" "$width" 116 9
+}
+
+cmd_add_node() {
+    local n="${1:-}" peers="" file id port
+    valid_node "$n"; resolve_java
+    [ -f "$JAR" ] || die "Falta $JAR: ejecutar build."
+    port_busy "$(node_port "$n")" && die "El nodo N$n ya tiene su puerto ocupado."
+    for file in "$RUNTIME"/nodes/N*.port; do
+        [ -f "$file" ] || continue
+        id="$(basename "$file" .port)"; port="$(cat "$file")"
+        [ "$id" != "N$n" ] && port_busy "$port" || continue
+        [ -z "$peers" ] || peers="$peers,"
+        peers="$peers$id@$HOST:$port"
+    done
+    [ -n "$peers" ] || die "No hay nodos vivos del lanzador; ejecutar up primero."
+    start_node "$n" "$peers"
+    echo "[ADSOA] Nodo N$n incorporado; consultar PING en el gestor."
+}
+
+cmd_add_cell() {
+    local name="${1:-}" n="${2:-}"
+    valid_cell "$name"; valid_node "$n"; resolve_java
+    [ -f "$JAR" ] || die "Falta $JAR: ejecutar build."
+    port_busy "$(node_port "$n")" || die "El nodo N$n no está escuchando."
+    [ ! -e "$RUNTIME/cells/$name" ] || die "Ya existe la carpeta de $name; no se sobrescribe."
+    prepare_cell "$name" "N$n" "$(node_port "$n")"
+    start_cell "$name" 756 430 "$((756 / NODE_COUNT))"
+    echo "[ADSOA] Madre $name vacía en N$n; consultar PING e instalar desde el gestor."
+}
+
+cmd_stop_cell() {
+    local name="${1:-}" pid command
+    valid_cell "$name"
+    pid="$(cat "$RUNTIME/cells/$name/celula.pid" 2>/dev/null)" || die "No hay PID para $name."
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || die "PID inválido para $name."
+    command="$(ps -p "$pid" -o command=)" || die "La célula $name no está viva."
+    [[ "$command" == *"mx.edu.up.computing.adsoa.CellMain --home $RUNTIME/cells/$name" ]] || die "El PID ya no pertenece a $name."
+    kill -TERM "$pid"
+    echo "[ADSOA] SIGTERM enviado a $name (PID $pid); consultar PING en el gestor."
+}
+
 cmd_up() {
     resolve_java
     [ -f "$JAR" ] || die "Falta $JAR: corre primero 'bash run-adsoa.sh build'."
@@ -111,34 +190,33 @@ cmd_up() {
     if [ -n "${ADSOA_RETRY_MS:-}" ] && ! [[ "$ADSOA_RETRY_MS" =~ ^[0-9]+$ ]]; then
         die "ADSOA_RETRY_MS debe ser un número de milisegundos."
     fi
-    local p
-    for p in 6101 6102 6103 6104 7201 7202 7203 7204 7300; do
+    local p n g
+    local ports=(7300)
+    for ((n = 1; n <= NODE_COUNT; n++)); do ports+=("$(node_port "$n")"); done
+    for ((g = 1; g <= GUI_COUNT; g++)); do ports+=("$((7200 + g))"); done
+    for p in "${ports[@]}"; do
         port_busy "$p" && die "El puerto $p está ocupado; no se abre nada (bash run-adsoa.sh down)."
     done
-    rm -rf "$RUNTIME/cells" "$DIR/data/adsoa"
-    mkdir -p "$RUNTIME/cells"
+    rm -rf "$RUNTIME/cells" "$RUNTIME/nodes" "$DIR/data/adsoa"
+    mkdir -p "$RUNTIME/cells" "$RUNTIME/nodes"
     local J; J="$(sq "$JAVA_BIN")"
     local CD; CD="cd $(sq "$DIR")"
 
-    # Distribución para grabar en una pantalla de 1512×982 puntos, dentro de la franja
-    # y=30..895 (el video recorta barra de menú y Dock): arriba el gestor (izquierda) y
-    # GUI1 (derecha); abajo el guion con letra grande (izquierda) y las 8 células con
-    # letra chica (derecha, 2 filas); la tercera fila de la derecha es para los clones.
-    # Los nodos y las terminales que lanzan las ventanas Swing quedan detrás del guion.
+    # Pantalla 1512×982: gestor arriba izquierda, GUI superpuestas arriba derecha;
+    # guion abajo izquierda y células en columnas por nodo y filas por operación.
+    # Los clones ocupan los huecos de SUM que deja el guion.
+    # Los nodos y lanzadores Swing quedan detrás del guion.
     # Fondo oscuro propio detrás de todo: tapa el escritorio dentro de la franja grabada.
     open_window "ADSOA Fondo" "printf '\\033[?25l'; clear; exec sleep 86400" 0 30 1512 865
     echo "[ADSOA] Nodos del Campo de Datos"
-    local n
     for ((n = 1; n <= NODE_COUNT; n++)); do
-        open_window "ADSOA Nodo N$n :$(node_port "$n")" \
-            "$CD && $J -cp $(sq "$JAR") mx.edu.up.computing.ads.NodeMain --id N$n --port $(node_port "$n") --peers $(peers_for "$n")" \
-            $(( (n - 1) * 20 )) $(( 480 + (n - 1) * 20 )) 600 400
+        start_node "$n" "$(peers_for "$n")"
     done
     sleep 2
 
     echo "[ADSOA] GUI de operaciones (foliado) y gestor"
     local g
-    for g in 2 3 4 1; do
+    for ((g = GUI_COUNT; g >= 1; g--)); do
         open_window "ADSOA GUI$g (lanzador)" \
             "$CD && $J -Dadsoa.bounds=756,30,756,400 -Dadsoa.ontop=$([ "$g" = 1 ] && echo true || echo false) -cp $(sq "$JAR") mx.edu.up.computing.adsoa.OperatorMain --name GUI$g --node-host $HOST --node-port $(node_port "$g") --min $MIN_ACKS ${ADSOA_RETRY_MS:+--retry-ms $ADSOA_RETRY_MS} --control-port $((7200 + g))" \
             100 500 500 300
@@ -149,28 +227,20 @@ cmd_up() {
         100 500 500 300
 
     echo "[ADSOA] Células madre (vacías)"
-    # Las 4 GUI comparten el recuadro de arriba a la derecha (el guion pasa al frente la
-    # que se nombra con el comando 'front'); las 8 células van abajo a la derecha con letra
-    # legible, y cada clon abre su ventana en la fila de abajo (ADSOA_CLONE_SLOTS): primero
-    # sobre N3-C1 y N4-C1 (las que derriba el guion) y después sobre N3-C2 y N4-C2, que siguen
-    # vivas pero ya no se comentan en la demo; el quinto clon queda escalonado sobre el primero.
-    local slots="756,662,189,232;1134,662,189,232;945,662,189,232;1323,662,189,232;756,690,189,204"
-    local c i=0
+    # Todas siguen vacías: el nombre indica únicamente la instalación prevista.
+    local service row width=$((756 / NODE_COUNT))
     for ((n = 1; n <= NODE_COUNT; n++)); do
-        for ((c = 1; c <= CELLS_PER_NODE; c++)); do
-            local name="N$n-C$c"
+        row=0
+        for service in "${SERVICES[@]}"; do
+            local name="N$n-$service"
             prepare_cell "$name" "N$n" "$(node_port "$n")"
-            local home="$RUNTIME/cells/$name"
-            # exec conserva la JVM como proceso de la ventana; tee solo duplica su salida.
-            open_window "ADSOA Célula $name" \
-                "$CD && ADSOA_CLONE_TERMINAL=1 ADSOA_CLONE_SLOTS='$slots' ADSOA_CLONE_FONT=11 exec $J -cp $(sq "$home/celula.jar") mx.edu.up.computing.adsoa.CellMain --home $(sq "$home") > >(tee -a $(sq "$home/logs/celula.log")) 2>&1" \
-                $(( 756 + (i % 4) * 189 )) $(( 430 + (i / 4) * 232 )) 189 232 11
-            i=$((i + 1))
+            start_cell "$name" "$((756 + (n - 1) * width))" "$((430 + row * 116))" "$width"
+            row=$((row + 1))
         done
     done
     osascript -e 'tell application "Terminal" to activate' >/dev/null 2>&1 || true
     echo "[ADSOA] Listo. Gestor → 'Consultar topología' y luego dar de alta servicios."
-    echo "        Demo guiada: bash run-adsoa.sh demo (los clones abren su ventana en la fila de abajo a la derecha)"
+    echo "        Demo guiada: bash run-adsoa.sh demo (los clones cubren los huecos de SUM)"
 }
 
 cmd_demo() {
@@ -182,7 +252,7 @@ cmd_demo() {
 own_pids() {
     {
         pgrep -f "mx.edu.up.computing.adsoa.(CellMain|OperatorMain|ManagerMain)" || true
-        pgrep -f "mx.edu.up.computing.ads.NodeMain --id N[1-4] --port 610[1-4]" || true
+        pgrep -f "mx.edu.up.computing.ads.NodeMain --id N[0-9]+ --port [0-9]+" || true
     } | sort -u
 }
 
@@ -212,7 +282,16 @@ APPLESCRIPT
 
 cmd_status() {
     echo "Procesos de la demo:"; own_pids | while read -r p; do ps -o pid=,command= -p "$p" | cut -c1-160; done
-    echo "Puertos:"; for p in 6101 6102 6103 6104 7201 7202 7203 7204 7300; do port_busy "$p" && echo "  $p ocupado" || echo "  $p libre"; done
+    echo "Puertos:"
+    local n p file
+    for ((n = 1; n <= NODE_COUNT; n++)); do
+        for p in "$(node_port "$n")" "$((7200 + n))"; do port_busy "$p" && echo "  $p ocupado" || echo "  $p libre"; done
+    done
+    for file in "$RUNTIME"/nodes/N*.port; do
+        [ -f "$file" ] || continue
+        p="$(cat "$file")"; port_busy "$p" && echo "  $(basename "$file" .port) :$p vivo" || true
+    done
+    port_busy 7300 && echo "  7300 ocupado" || echo "  7300 libre"
 }
 
 case "${1:-}" in
@@ -221,5 +300,8 @@ case "${1:-}" in
     demo) cmd_demo ;;
     down) cmd_down ;;
     status) cmd_status ;;
+    add-node) cmd_add_node "${2:-}" ;;
+    add-cell) cmd_add_cell "${2:-}" "${3:-}" ;;
+    stop-cell) cmd_stop_cell "${2:-}" ;;
     *) sed -n 2,18p "$0"; exit 2 ;;
 esac

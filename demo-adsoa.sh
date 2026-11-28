@@ -32,10 +32,10 @@ kill_cell() {
 bloque1() {
     banner "1/5 · Gestor: topología y alta de servicios en células madre"
     mgr "ping"; pause 3
-    mgr "install SUM N1-C1,N2-C1,N3-C1,N4-C1"; pause 2
-    mgr "install SUB N1-C2,N2-C2,N3-C2,N4-C2"; pause 2
-    mgr "install MUL N1-C1,N2-C2,N3-C1,N4-C2"; pause 2
-    mgr "install DIV N1-C2,N2-C1,N3-C2,N4-C1"; pause 3
+    mgr "install SUM N1-SUM,N2-SUM,N3-SUM,N4-SUM"; pause 2
+    mgr "install SUB N1-SUB,N2-SUB,N3-SUB,N4-SUB"; pause 2
+    mgr "install MUL N1-MUL,N2-MUL,N3-MUL,N4-MUL"; pause 2
+    mgr "install DIV N1-DIV,N2-DIV,N3-DIV,N4-DIV"; pause 3
     mgr "ping"; pause "$PAUSE"
     banner "1/5 · Nodos comunicando: operaciones con foliado (huella, evento, acuses)"
     gui 1 "op SUM 10 5"; pause 2
@@ -50,11 +50,11 @@ bloque1() {
 
 bloque2() {
     banner "2/5 · Microservicios en disco: carga dinámica y nada en memoria"
-    echo "  Carpeta de la célula N1-C1:"; (cd "$CELLS/N1-C1" && find . -maxdepth 2 -not -path './data/*' | sort | sed 's/^/    /')
-    echo "  cell.json:"; sed 's/^/    /' "$CELLS/N1-C1/cell.json"; echo
-    local pid; pid="$(cat "$CELLS/N1-C1/celula.pid")"
+    echo "  Carpeta de la célula N1-SUM:"; (cd "$CELLS/N1-SUM" && find . -maxdepth 2 -not -path './data/*' | sort | sed 's/^/    /')
+    echo "  cell.json:"; sed 's/^/    /' "$CELLS/N1-SUM/cell.json"; echo
+    local pid; pid="$(cat "$CELLS/N1-SUM/celula.pid")"
     "$JCMD" "$pid" GC.run >/dev/null 2>&1 || true
-    echo "  ¿Hay clases servicio.* cargadas en la JVM de N1-C1 (PID $pid)? (jcmd VM.class_hierarchy)"
+    echo "  ¿Hay clases servicio.* cargadas en la JVM de N1-SUM (PID $pid)? (jcmd VM.class_hierarchy)"
     echo "    en reposo: $("$JCMD" "$pid" VM.class_hierarchy 2>/dev/null | grep -c 'servicio\.' || true)"
     gui 1 "op SUM 2 3"; pause 2
     echo "    justo después de una suma (cargador recién cerrado, aún sin recolectar): $("$JCMD" "$pid" VM.class_hierarchy 2>/dev/null | grep -c 'servicio\.' || true)"
@@ -66,13 +66,13 @@ bloque2() {
         local n; n="$(printf '%s\n' "$after" | grep -c 'servicio\.' || true)"
         echo "    tras el recolector de basura: $n$([ "$n" = 0 ] && echo '  → la clase se descargó')"
     fi
-    echo "  Bitácora de la célula N1-C1: CARGA → EJECUTA → DESCARGA en cada solicitud."
+    echo "  Bitácora de la célula N1-SUM: CARGA → EJECUTA → DESCARGA en cada solicitud."
     pause "$PAUSE"
 }
 
 bloque3() {
     banner "3/5 · Células caídas hasta el mínimo (3 por servicio): el sistema sigue"
-    kill_cell N2-C1; pause 6
+    kill_cell N2-SUM; pause 6
     mgr "ping"
     gui 1 "op SUM 100 1"; pause 2
     gui 2 "op DIV 50 5"; pause 4
@@ -84,12 +84,12 @@ bloque4() {
     banner "4/5 · Autorrecuperación gradual sin cáncer"
     echo "  SUM baja de 3 a 2 vivas: las sobrevivientes esperan un retraso"
     echo "  sembrado por su huella; reclama la de huella menor y se clona UNA."
-    kill_cell N3-C1; pause 1
+    kill_cell N3-SUM; pause 1
     gui 1 "op SUM 7 7"; pause 18
     mgr "ping"; gui 1 "status"
     pause 4
     echo "  Caen dos células de SUM a la vez: se recuperan una por una, justo hasta 3."
-    kill_cell N4-C1; kill_cell N1-C1; pause 30
+    kill_cell N4-SUM; kill_cell N1-SUM; pause 30
     mgr "ping"
     gui 3 "op SUM 1 1"; pause 4; gui 3 "status"
     pause "$PAUSE"
@@ -97,11 +97,11 @@ bloque4() {
 
 bloque5() {
     banner "5/5 · Gestor: modificar, desactivar y dar de baja servicios en vivo"
-    mgr "disable SUB N1-C2"; pause 2
+    mgr "disable SUB N1-SUB"; pause 2
     mgr "ping"; gui 1 "op SUB 9 4"; pause 4
-    mgr "enable SUB N1-C2"; pause 2
-    mgr "install MUL N1-C2"; pause 2
-    mgr "remove MUL N1-C2"; pause 2
+    mgr "enable SUB N1-SUB"; pause 2
+    mgr "install MUL N1-SUB"; pause 2
+    mgr "remove MUL N1-SUB"; pause 2
     mgr "ping"; pause "$PAUSE"
     banner "Fin de la demo"
 }
