@@ -222,7 +222,7 @@ Flags disponibles según `DemoMain.parse`:
 - `--gui` — hace visibles las GUI Swing. Sin este flag la demo corre **headless** (clientes construidos pero sin ventana); recomendado para CI.
 - `--bounded-ms <long>` — cota en milisegundos para el apagado ordenado al recibir `SIGTERM`/`SIGINT` (default `5000`).
 
-`DemoMain` ofrece la ruta recomendada para grabar el video cuando se ejecuta con `--gui` y la red interna con la opción visible. Sin `--gui`, sirve para validar conectividad de nodos y servidores por consola.
+`DemoMain --gui` levanta la topología completa dentro de **una sola JVM**: sirve para una demostración rápida. Para grabar procesos separados con sus terminales y detener un nodo sin apagar los demás, usa `run-ads-terminals.sh` (macOS). Sin `--gui`, `DemoMain` permite validar conectividad por consola.
 
 ### 5. *Smoke test* (`SmokeMain`)
 
@@ -255,9 +255,13 @@ Flags vigentes del contrato:
 
 ## 🎬 Lanzadores incluidos
 
+### `run-ads-demo.sh` / `run-ads-demo.ps1` — **un solo proceso** (`DemoMain`)
+
 Ambos lanzadores son **deliberadamente aburridos**: sólo cambian al directorio del repo, verifican que `java` esté en el `PATH` y que el JAR exista, y delegan en `DemoMain` en **primer plano**. **No** registran PID, **no** arman procesos en segundo plano, **no** escriben historiales, **no** borran archivos, **no** instalan nada.
 
 La parada es `Ctrl+C`; `DemoMain` tiene un *shutdown hook* acotado (`--bounded-ms`) que apaga servidores, clientes y nodos ordenadamente. **Todo argumento que pasas al lanzador se reenvía tal cual a `DemoMain`.**
+
+> **Un proceso, no 24.** `DemoMain` corre los 4 nodos, los 16 servidores y las 4 GUI **dentro de una sola JVM**, con sus registros mezclados. Se puede usar para una demostración rápida, pero `Ctrl+C` lo apaga completo: para mostrar una caída aislada y su recuperación, usa el lanzador de terminales.
 
 | Lanzador | SO | Comportamiento |
 | :--- | :--- | :--- |
@@ -286,6 +290,32 @@ Uso (los flags `--gui`, `--nodes`, `--base`, `--bounded-ms` van directo a `DemoM
 .\run-ads-demo.ps1 -Nodes 5
 .\run-ads-demo.ps1 -BasePort 7101 -Gui
 ```
+
+### `run-ads-terminals.sh` — **24 procesos reales** (macOS, para grabar)
+
+Lanzador de grabación: **cada componente es su propia JVM en su propia ventana de `Terminal.app`**, titulada para que se lea en cámara. Usa las mismas clases (`NodeMain`, `ServerMain`, `ClientMain`), **sin cambiar una línea de Java** y sin código de cálculo propio.
+
+```bash
+# 4 nodos + 16 células + 4 GUI: 24 ventanas, 24 procesos independientes
+bash run-ads-terminals.sh
+
+# Un componente en primer plano, para reiniciarlo en su misma ventana
+bash run-ads-terminals.sh node N2
+bash run-ads-terminals.sh server N3 SUM
+bash run-ads-terminals.sh client GUI2
+```
+
+| Qué abre | Detalle |
+| :--- | :--- |
+| Nodos | `N1..N4` en `6101..6104`, malla completa calculada por el lanzador (`--peers` sin incluirse a sí mismo). Ventanas `ADS · NODO N2 · 6102`. |
+| Células | `N1-SUM-1`, `N1-SUB-2`, `N1-MUL-3`, `N1-DIV-4` y análogos por nodo, cada una apuntando al puerto de su nodo. Ventanas `ADS · SERVIDOR N3-SUM-1`. |
+| GUI | `GUI1..GUI4`, cada una contra el puerto de su nodo, con autoconexión al arrancar. Ventanas `ADS · CLIENTE GUI2 · 6102`. |
+
+Orden de arranque: **nodos → células → GUI**. Antes de abrir nada verifica JDK 21+, que exista el JAR y que los puertos `6101..6104` estén libres; si uno está ocupado **aborta sin abrir ninguna ventana** (así un nodo que ya corre no se duplica). Las cuatro ventanas de nodo quedan en cuadrícula y al frente; las de servidor y GUI quedan detrás.
+
+Igual de aburrido en el resto: no compila, no instala, no borra historiales, no registra PID, no lanza nada en segundo plano, no hace `pkill` y no cambia la raíz de persistencia (`data/ads`, la de siempre).
+
+**Parada y reinicio.** Mientras un nodo corre, escribe `status`, `peers`, `cells` o `dedup` en su ventana. `Ctrl+C` detiene **sólo ese proceso** y deja el shell abierto. Para reiniciarlo en la misma ventana, repite la orden anterior con flecha arriba + `Enter`, o ejecuta, por ejemplo, `bash run-ads-terminals.sh node N2`. Después de detenerlo, los comandos del nodo ya no funcionan hasta que lo arranques de nuevo.
 
 ---
 
@@ -346,8 +376,9 @@ distributed-computing/
 │   └── ads/                     ← historiales ADS nuevos (separados)
 ├── practicas-curso/             ← prácticas de clase (NO se modifica)
 ├── pom.xml
-├── run-ads-demo.sh              ← lanzador ADS POSIX
-├── run-ads-demo.ps1             ← lanzador ADS PowerShell
+├── run-ads-demo.sh              ← lanzador ADS POSIX (DemoMain, 1 proceso)
+├── run-ads-demo.ps1             ← lanzador ADS PowerShell (DemoMain, 1 proceso)
+├── run-ads-terminals.sh         ← lanzador ADS macOS de grabación (24 procesos, 24 terminales)
 └── run-demo-cluster.sh / .ps1   ← lanzadores históricos parcial 1 (preservados)
 ```
 
