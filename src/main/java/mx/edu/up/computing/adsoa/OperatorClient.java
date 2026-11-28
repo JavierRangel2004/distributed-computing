@@ -17,11 +17,20 @@ import java.util.concurrent.TimeUnit;
 /** Foliado por evento: una cola independiente y un solo envío activo por servicio. */
 public final class OperatorClient implements AutoCloseable {
     public enum State { EN_COLA, ENVIADA, REINTENTO, COMPLETADA, FALLIDA }
+    static final long ACK_GRACE_MS = 1_500L;
+    static final long PROVIDER_RETENTION_MS = 60_000L;
+
+    public record AckSender(String name, String huella) {
+        @Override public String toString() { return name + " (huella " + Huella.corta(huella) + ")"; }
+    }
 
     public record OperationView(String evento, AdsService service, double a, double b, State state,
                                 int acks, int min, int intento, Double result, String status,
                                 String resolvingCellName, String resolvingCellHuella,
-                                long createdAt, long sentAt, long updatedAt, long completedAt) { }
+                                long createdAt, long sentAt, long updatedAt, long completedAt,
+                                String requestCode, String resultCode, String version,
+                                List<AckSender> ackSenders, List<AckSender> missingAckSenders,
+                                boolean absencesFinalized, List<String> missingDescriptions) { }
 
     public interface Listener {
         void onUpdate(OperationView operation);
@@ -38,6 +47,11 @@ public final class OperatorClient implements AutoCloseable {
     private final EnumMap<AdsService, ArrayDeque<Operation>> queues = new EnumMap<>(AdsService.class);
     private final Map<String, Operation> operations = new LinkedHashMap<>();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final CellRegistry registry = new CellRegistry(AdsoaConstants.HEARTBEAT_LEASE_MS);
+    // Un lease vencido indica sospecha; no borra inmediatamente quién debía prestar el servicio.
+    private final CellRegistry knownProviders = new CellRegistry(PROVIDER_RETENTION_MS);
+    private Operation lastCompleted;
+    private long detectedAbsences;
     private ScheduledExecutorService scheduler;
     private long sequence;
     private long foreignMessages;
@@ -81,6 +95,20 @@ public final class OperatorClient implements AutoCloseable {
     }
     public synchronized long foreignMessages() { return foreignMessages; }
     public synchronized long duplicateMessages() { return duplicateMessages; }
+    public synchronized long detectedAbsences() { return detectedAbsences; }
+    public synchronized int aliveCells() { return registry.alive().size(); }
+
+    public synchronized String last() {
+        if (lastCompleted == null) return "Sin operaciones terminadas";
+        OperationView op = lastCompleted.view();
+        return "folio=" + op.evento() + " código=" + op.requestCode() + "/" + display(op.resultCode())
+                + " ACK de=" + op.ackSenders() + " faltaron="
+                + (op.absencesFinalized() ? op.missingDescriptions() : "(esperando 1.5 s)")
+                + " resultado=" + (op.result() == null ? display(op.status()) : op.result())
+                + " versión=" + display(op.version()) + " estado=" + op.state();
+    }
+
+    private static String display(String text) { return text == null ? "—" : text; }
     public void addListener(Listener listener) { listeners.add(Objects.requireNonNull(listener)); }
     public void removeListener(Listener listener) { listeners.remove(listener); }
     public synchronized int minimum(AdsService service) { return minimums.get(service); }
@@ -145,12 +173,19 @@ public final class OperatorClient implements AutoCloseable {
             long count = operations.values().stream().filter(op -> op.state == state).count();
             out.append(' ').append(state).append('=').append(count);
         }
-        return out.append(" ajenos=").append(foreignMessages).append(" duplicados=").append(duplicateMessages).toString();
+        return out.append(" ajenos=").append(foreignMessages).append(" duplicados=").append(duplicateMessages)
+                .append(" ausencias detectadas ").append(detectedAbsences)
+                .append(" células vivas=").append(aliveCells()).append(" última: ").append(last()).toString();
     }
 
     private synchronized void receive(AdsMessage message) {
         if (closed) return;
         String code = message.getContentCode();
+        if (AdsoaCodes.CELL_STATUS.equals(code)) {
+            registry.offer(message);
+            knownProviders.offer(message);
+            return;
+        }
         if (AdsoaCodes.PONG_NODE.equals(code) && huella.equals(message.getHuellaDestino())) {
             // Los PONG de los demás nodos de la malla no sustituyen al nodo local.
             if (Integer.valueOf(link.nodePort()).equals(message.getPort())) nodeName = message.getNodeId();
@@ -165,6 +200,20 @@ public final class OperatorClient implements AutoCloseable {
         Operation operation = operations.get(message.getEvento());
         if (operation == null || !operation.service.name().equals(message.getService()) ||
                 message.getHuella() == null || message.getHuella().isBlank()) return;
+        if (operation.state == State.COMPLETADA && !operation.absencesFinalized) {
+            if (System.currentTimeMillis() >= operation.completedAt + ACK_GRACE_MS) {
+                finalizeAbsences(operation);
+            } else if (AdsoaCodes.ACK.equals(code)) {
+                if (operation.ackingCells.putIfAbsent(message.getHuella(),
+                        new AckSender(Objects.requireNonNullElse(message.getOriginId(), "Sin nombre"), message.getHuella())) == null) {
+                    log("Acuse durante gracia de " + message.getOriginId() + " para " + Huella.corta(operation.evento));
+                    publish(operation);
+                } else {
+                    duplicateMessages++;
+                }
+                return;
+            }
+        }
         if (operation.state == State.COMPLETADA || operation.state == State.FALLIDA) {
             duplicateMessages++;
             log("Duplicado tardío ignorado: " + Huella.corta(operation.evento));
@@ -172,7 +221,8 @@ public final class OperatorClient implements AutoCloseable {
         }
         if (operation.state == State.EN_COLA) return;
         if (AdsoaCodes.ACK.equals(code)) {
-            if (!operation.ackingCells.add(message.getHuella())) {
+            if (operation.ackingCells.putIfAbsent(message.getHuella(),
+                    new AckSender(Objects.requireNonNullElse(message.getOriginId(), "Sin nombre"), message.getHuella())) != null) {
                 duplicateMessages++;
                 log("Acuse duplicado ignorado: " + Huella.corta(operation.evento) + " de " + message.getOriginId());
                 return;
@@ -187,6 +237,8 @@ public final class OperatorClient implements AutoCloseable {
             operation.resultReceived = true;
             operation.result = message.getResult();
             operation.status = message.getStatus();
+            operation.version = message.getVersion();
+            operation.resultCode = code;
             if (message.getError() != null) operation.status = message.getStatus() + ": " + message.getError();
             operation.resolvingName = message.getOriginId();
             operation.resolvingHuella = message.getHuella();
@@ -216,6 +268,13 @@ public final class OperatorClient implements AutoCloseable {
         request.setService(operation.service.name());
         request.setOperandA(operation.a);
         request.setOperandB(operation.b);
+        if (operation.intento == 0) {
+            for (CellRegistry.CellInfo cell : knownProviders.aliveWith(operation.service.name())) {
+                operation.expectedCells.put(cell.huella(), cell);
+            }
+        } else {
+            detectMissing(operation);
+        }
         operation.sentAt = System.currentTimeMillis();
         operation.state = operation.intento == 0 ? State.ENVIADA : State.REINTENTO;
         boolean sent = link.send(request);
@@ -258,7 +317,35 @@ public final class OperatorClient implements AutoCloseable {
     }
 
     private void finish(Operation operation) {
+        if (operation.state == State.COMPLETADA) {
+            operation.missingCells.clear();
+            operation.missingDescriptions.clear();
+            scheduler.schedule(() -> {
+                synchronized (OperatorClient.this) {
+                    if (!closed) finalizeAbsences(operation);
+                }
+            }, ACK_GRACE_MS, TimeUnit.MILLISECONDS);
+        } else {
+            detectMissing(operation);
+            operation.absencesFinalized = true;
+        }
+        lastCompleted = operation;
         publish(operation);
+        persist(operation);
+        queues.get(operation.service).removeFirst();
+        pump();
+    }
+
+    private void finalizeAbsences(Operation operation) {
+        if (operation.absencesFinalized) return;
+        detectMissing(operation);
+        operation.absencesFinalized = true;
+        publish(operation);
+        persist(operation);
+    }
+
+    /** Anexa vistas del mismo folio: terminada y, después, acuses cerrados tras la gracia. */
+    private void persist(Operation operation) {
         try {
             Files.createDirectories(history.getParent());
             Files.writeString(history, GSON.toJson(operation.view()) + System.lineSeparator(), StandardCharsets.UTF_8,
@@ -266,8 +353,29 @@ public final class OperatorClient implements AutoCloseable {
         } catch (IOException | IllegalArgumentException e) {
             log("No se pudo persistir " + operation.evento + ": " + e.getMessage());
         }
-        queues.get(operation.service).removeFirst();
-        pump();
+    }
+
+    /** La ausencia es una observación al cierre/plazo, no una prueba de caída física. */
+    private void detectMissing(Operation operation) {
+        operation.missingCells.clear();
+        operation.missingDescriptions.clear();
+        Map<String, CellRegistry.CellInfo> latest = new HashMap<>();
+        for (CellRegistry.CellInfo cell : knownProviders.alive()) latest.put(cell.huella(), cell);
+        long now = System.currentTimeMillis();
+        operation.expectedCells.forEach((fingerprint, expected) -> {
+            if (!operation.ackingCells.containsKey(fingerprint)) {
+                CellRegistry.CellInfo cell = latest.getOrDefault(fingerprint, expected);
+                AckSender sender = new AckSender(Objects.requireNonNullElse(cell.name(), "Sin nombre"), fingerprint);
+                long silenceMs = Math.max(0, now - cell.lastSeen());
+                String reason = silenceMs <= AdsoaConstants.HEARTBEAT_LEASE_MS
+                        ? "sin ACK (latido vigente)" : "sin latido desde hace " + silenceMs / 1_000 + " s";
+                String description = sender + ": " + reason;
+                operation.missingCells.put(fingerprint, sender);
+                operation.missingDescriptions.put(fingerprint, description);
+                if (operation.detectedMissing.add(fingerprint)) detectedAbsences++;
+                log("Faltó ACK de " + description + " para folio " + Huella.corta(operation.evento));
+            }
+        });
     }
 
     private void publish(Operation operation) {
@@ -301,13 +409,20 @@ public final class OperatorClient implements AutoCloseable {
         final double a;
         final double b;
         final long createdAt = System.currentTimeMillis();
-        final Set<String> ackingCells = new HashSet<>();
+        final Map<String, AckSender> ackingCells = new LinkedHashMap<>();
+        final Map<String, CellRegistry.CellInfo> expectedCells = new LinkedHashMap<>();
+        final Map<String, AckSender> missingCells = new LinkedHashMap<>();
+        final Map<String, String> missingDescriptions = new LinkedHashMap<>();
+        final Set<String> detectedMissing = new HashSet<>();
         State state = State.EN_COLA;
         int min;
         int intento;
         boolean resultReceived;
+        boolean absencesFinalized;
         Double result;
         String status;
+        String version;
+        String resultCode;
         String resolvingName;
         String resolvingHuella;
         long sentAt;
@@ -320,7 +435,10 @@ public final class OperatorClient implements AutoCloseable {
 
         OperationView view() {
             return new OperationView(evento, service, a, b, state, ackingCells.size(), min, intento,
-                    result, status, resolvingName, resolvingHuella, createdAt, sentAt, updatedAt, completedAt);
+                    result, status, resolvingName, resolvingHuella, createdAt, sentAt, updatedAt, completedAt,
+                    AdsoaCodes.requestCode(service), resultCode, version,
+                    List.copyOf(ackingCells.values()), List.copyOf(missingCells.values()), absencesFinalized,
+                    List.copyOf(missingDescriptions.values()));
         }
     }
 }

@@ -56,6 +56,7 @@ public final class OperatorMain {
         String[] words = line.trim().split("\\s+");
         String command = words[0].toLowerCase(Locale.ROOT);
         if ("status".equals(command) && words.length == 1) return client.summary();
+        if ("last".equals(command) && words.length == 1) return client.last();
         if (("front".equals(command) || "back".equals(command)) && words.length == 1) {
             OperatorUi ui = window;
             if (ui == null) return "ERROR sin ventana";
@@ -85,7 +86,7 @@ public final class OperatorMain {
             client.setMinimum(service, Integer.parseInt(words[2]));
             return "OK " + service + " mínimo=" + client.minimum(service);
         }
-        return "ERROR Comandos: op SUM 10 5 | burst SUM 5 | min SUM 3 | status | front | back";
+        return "ERROR Comandos: op SUM 10 5 | burst SUM 5 | min SUM 3 | status | last | front | back";
     }
 
     private static Map<String, String> parse(String[] args) {

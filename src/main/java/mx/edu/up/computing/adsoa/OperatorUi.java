@@ -24,6 +24,8 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
     private final JTextField operandB = new JTextField("5", 7);
     private final OperationsModel model = new OperationsModel();
     private final JTextArea logs = new JTextArea();
+    private final JTextArea details = new JTextArea("Selecciona un folio para ver sus acuses y resultado.");
+    private final JTable table = new JTable(model);
     private final JLabel status = new JLabel();
     private final javax.swing.Timer poller;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
@@ -33,19 +35,19 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
         FlatLightLaf.setup();
         setTitle("GUI " + client.name() + " — Foliado (huella " + Huella.corta(client.huella()) + ")");
         setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        setSize(900, 560);
-        setMinimumSize(new Dimension(780, 460));
+        setSize(756, 400);
+        setMinimumSize(new Dimension(756, 400));
         JPanel root = new JPanel(new BorderLayout(8, 8));
         root.setBorder(new EmptyBorder(10, 12, 10, 12));
         setContentPane(root);
         root.add(controls(), BorderLayout.NORTH);
 
-        JTable table = new JTable(model);
-        table.setRowHeight(25);
+        table.setRowHeight(22);
+        table.setFont(table.getFont().deriveFont(11f));
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setFillsViewportHeight(true);
         table.getTableHeader().setReorderingAllowed(false);
-        int[] widths = {110, 42, 50, 50, 110, 75, 52, 120, 170};
+        int[] widths = {76, 50, 35, 38, 38, 90, 68, 47, 70, 34, 76};
         for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
             @Override public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
@@ -54,26 +56,40 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
                 OperatorClient.OperationView operation = model.rows.get(t.convertRowIndexToModel(row));
                 if (!selected) {
                     setBackground(row % 2 == 0 ? Color.WHITE : new Color(245, 247, 250));
-                    setForeground(column == 4 ? stateColor(operation.state()) : new Color(35, 45, 60));
+                    setForeground(column == 5 ? stateColor(operation.state()) : new Color(35, 45, 60));
                 }
-                setFont(t.getFont().deriveFont(column == 4 ? Font.BOLD : Font.PLAIN));
-                setToolTipText(column == 0 ? operation.evento() : column == 8 ? operation.resolvingCellHuella()
-                        : column == 7 ? operation.status() : String.valueOf(value));
+                setFont(t.getFont().deriveFont(column == 5 ? Font.BOLD : Font.PLAIN));
+                setToolTipText(column == 0 ? operation.evento() : column == 10 ? operation.resolvingCellHuella()
+                        : column == 6 ? "ACK de " + operation.ackSenders() + "; FALTARON " + operation.missingAckSenders()
+                        : column == 8 ? operation.status() : String.valueOf(value));
                 return this;
             }
         });
+        table.getSelectionModel().addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) showSelectedDetails();
+        });
+        details.setEditable(false);
+        details.setLineWrap(true);
+        details.setWrapStyleWord(true);
+        details.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+        details.setMargin(new Insets(4, 6, 4, 6));
+        JTabbedPane evidence = new JTabbedPane();
+        evidence.addTab("Detalle del folio", new JScrollPane(details));
         logs.setEditable(false);
         logs.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
         logs.setLineWrap(true);
         logs.setWrapStyleWord(true);
         JScrollPane logScroll = new JScrollPane(logs);
         logScroll.setBorder(BorderFactory.createTitledBorder("Bitácora de eventos y acuses"));
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(table), logScroll);
-        split.setResizeWeight(0.72);
-        split.setDividerLocation(245);
+        evidence.addTab("Bitácora", logScroll);
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(table), evidence);
+        split.setResizeWeight(0.55);
+        split.setDividerLocation(108);
         split.setContinuousLayout(true);
         root.add(split, BorderLayout.CENTER);
         status.setFont(status.getFont().deriveFont(11f));
+        status.setToolTipText("Ajenos: ACK y resultados destinados a otra huella GUI; se ignoran y nunca crean folios aquí. "
+                + "Ausencias: pares folio/célula sin ACK observados al completar o vencer un plazo; no prueba de caída.");
         root.add(status, BorderLayout.SOUTH);
         client.addListener(this);
         client.operations().forEach(model::update);
@@ -122,7 +138,7 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
         inputs.add(burst);
         panel.add(inputs, BorderLayout.CENTER);
         JPanel minimums = new JPanel(new FlowLayout(FlowLayout.LEFT, 7, 0));
-        minimums.add(new JLabel("Mínimo de acuses:"));
+        minimums.add(new JLabel("Min. # de ACK:"));
         for (AdsService service : AdsService.values()) {
             JSpinner spinner = new JSpinner(new SpinnerNumberModel(client.minimum(service), 1, Integer.MAX_VALUE, 1));
             spinner.setPreferredSize(new Dimension(65, 26));
@@ -149,8 +165,9 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
 
     private void refreshStatus() {
         status.setText((client.isConnected() ? "Conectado a " : "Sin enlace con ") + client.nodeLabel()
-                + "    |    Ajenos ignorados " + client.foreignMessages()
-                + "    |    Duplicados ignorados " + client.duplicateMessages());
+                + " | Ajenos " + client.foreignMessages()
+                + " | Duplicados " + client.duplicateMessages()
+                + " | ausencias detectadas " + client.detectedAbsences());
     }
 
     private static Color stateColor(OperatorClient.State state) {
@@ -164,7 +181,32 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
     }
 
     @Override public void onUpdate(OperatorClient.OperationView operation) {
-        SwingUtilities.invokeLater(() -> model.update(operation));
+        SwingUtilities.invokeLater(() -> {
+            Integer previousRow = model.indexes.get(operation.evento());
+            boolean wasFinished = previousRow != null && model.rows.get(previousRow).completedAt() != 0;
+            model.update(operation);
+            if (!wasFinished && (operation.state() == OperatorClient.State.COMPLETADA || operation.state() == OperatorClient.State.FALLIDA)) {
+                int row = model.indexes.get(operation.evento());
+                table.setRowSelectionInterval(row, row);
+            }
+            showSelectedDetails();
+        });
+    }
+
+    private void showSelectedDetails() {
+        int row = table.getSelectedRow();
+        if (row < 0) return;
+        OperatorClient.OperationView op = model.rows.get(table.convertRowIndexToModel(row));
+        details.setText("Folio: " + op.evento() + "\nHuella GUI: " + client.huella()
+                + "\nCódigo solicitud: " + op.requestCode() + " · respuesta: " + ObjectsText.status(op.resultCode())
+                + " · Estado: " + op.state() + " · ACK " + op.acks() + "/" + op.min()
+                + "\nACK de: " + op.ackSenders()
+                + "\nFALTARON: " + (op.state() == OperatorClient.State.COMPLETADA && !op.absencesFinalized()
+                ? "(esperando 1.5 s)" : op.missingDescriptions().isEmpty() ? "ninguno detectado" : op.missingDescriptions())
+                + "\nResultado: " + (op.result() == null ? ObjectsText.status(op.status()) : op.result())
+                + " · versión: " + ObjectsText.status(op.version()) + " · célula: " + ObjectsText.status(op.resolvingCellName())
+                + "\nIntentos: " + (op.sentAt() == 0 ? 0 : op.intento() + 1) + " (reintentos: " + op.intento() + ")");
+        details.setCaretPosition(0);
     }
 
     @Override public void onLog(String text) {
@@ -179,7 +221,7 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
     }
 
     private static final class OperationsModel extends AbstractTableModel {
-        private final String[] columns = {"Evento", "Op", "A", "B", "Estado", "Acuses", "Intento", "Resultado", "Célula"};
+        private final String[] columns = {"Folio", "Código", "Op", "A", "B", "Estado", "ACK x/min", "Intento", "Resultado", "v", "Célula"};
         final List<OperatorClient.OperationView> rows = new ArrayList<>();
         private final Map<String, Integer> indexes = new HashMap<>();
 
@@ -205,15 +247,16 @@ public final class OperatorUi extends JFrame implements OperatorClient.Listener 
             OperatorClient.OperationView operation = rows.get(row);
             return switch (column) {
                 case 0 -> Huella.corta(operation.evento());
-                case 1 -> operation.service().name();
-                case 2 -> operation.a();
-                case 3 -> operation.b();
-                case 4 -> operation.state().name();
-                case 5 -> operation.acks() + "/" + operation.min();
-                case 6 -> operation.intento();
-                case 7 -> operation.result() == null ? ObjectsText.status(operation.status()) : operation.result();
-                case 8 -> operation.resolvingCellName() == null ? "—"
-                        : operation.resolvingCellName() + " · " + Huella.corta(operation.resolvingCellHuella());
+                case 1 -> operation.requestCode() + (operation.resultCode() == null ? "" : "/" + operation.resultCode());
+                case 2 -> operation.service().name();
+                case 3 -> operation.a();
+                case 4 -> operation.b();
+                case 5 -> operation.state().name();
+                case 6 -> operation.acks() + "/" + operation.min();
+                case 7 -> operation.intento();
+                case 8 -> operation.result() == null ? ObjectsText.status(operation.status()) : operation.result();
+                case 9 -> ObjectsText.status(operation.version());
+                case 10 -> ObjectsText.status(operation.resolvingCellName());
                 default -> "";
             };
         }
