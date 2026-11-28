@@ -37,6 +37,11 @@ public final class ProcessCloner implements Cloner {
         config.nodePort = targetNode.nodePort();
         config.minVivas = myConfig.minVivas;
         config.servicios.put(service, CellConfig.ACTIVO);
+        try {
+            config.versiones.put(service, ServiceRuntime.validate(home.resolve("servicios").resolve(service + ".jar"), service));
+        } catch (Exception | LinkageError failure) {
+            throw new IOException("No se pudo validar la versión del JAR copiado para el clon", failure);
+        }
         config.save(home);
         Files.createDirectory(home.resolve("logs"));
 

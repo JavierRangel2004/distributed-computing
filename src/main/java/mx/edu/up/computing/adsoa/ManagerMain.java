@@ -58,7 +58,7 @@ public final class ManagerMain {
 
     static String control(ManagerClient client, String line) {
         if (line == null || line.isBlank()) return "ERROR Indique ping, status, distribute o una orden de servicio";
-        String[] parts = line.trim().split("\\s+", 3);
+        String[] parts = line.trim().split("\\s+");
         try {
             switch (parts[0].toLowerCase(Locale.ROOT)) {
                 case "ping":
@@ -69,6 +69,12 @@ public final class ManagerMain {
                 case "distribute":
                     client.ping();
                     return client.distribute();
+                case "replace":
+                    if (parts.length != 4) return "ERROR Uso: replace SUM N1-C1,N2-C1 v2";
+                    var replacementTargets = client.resolveNames(parts[2]);
+                    String replacement = client.replace(parts[1], replacementTargets, parts[3]);
+                    return "OK sustitución enviada a " + replacementTargets.size()
+                            + " células; evento=" + replacement + "; espere SVC_RESULT por célula";
                 case "install", "remove", "disable", "enable":
                     if (parts.length != 3) return "ERROR Uso: " + parts[0] + " SUM N1-C1,N2-C1";
                     var targets = client.resolveNames(parts[2]);

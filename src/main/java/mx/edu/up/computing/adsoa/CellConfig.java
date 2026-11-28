@@ -33,12 +33,16 @@ public final class CellConfig {
     public int minVivas = AdsoaConstants.DEFAULT_MIN;
     /** Servicio → ACTIVO | INACTIVO. */
     public Map<String, String> servicios = new TreeMap<>();
+    /** Servicio → versión validada del JAR instalado. */
+    public Map<String, String> versiones = new TreeMap<>();
 
     public static CellConfig load(Path home) throws IOException {
         String json = Files.readString(home.resolve(FILE), StandardCharsets.UTF_8);
         CellConfig c = GSON.fromJson(json, CellConfig.class);
         if (c.servicios == null) c.servicios = new TreeMap<>();
         else c.servicios = new TreeMap<>(c.servicios);
+        if (c.versiones == null) c.versiones = new TreeMap<>();
+        else c.versiones = new TreeMap<>(c.versiones);
         return c;
     }
 
@@ -55,5 +59,15 @@ public final class CellConfig {
 
     public synchronized Map<String, String> snapshot() {
         return new TreeMap<>(servicios);
+    }
+
+    public synchronized Map<String, String> versionSnapshot() {
+        return new TreeMap<>(versiones);
+    }
+
+    /** Metadatos visibles sin modificar los estados usados por la recuperación. */
+    public synchronized String versionText() {
+        return "versiones=" + String.join(",", versiones.entrySet().stream()
+                .map(entry -> entry.getKey() + "=" + entry.getValue()).toList());
     }
 }

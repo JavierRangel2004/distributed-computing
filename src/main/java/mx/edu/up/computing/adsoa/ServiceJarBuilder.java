@@ -31,6 +31,13 @@ public final class ServiceJarBuilder {
     }
 
     public static Path buildAll(Path src, Path out) throws Exception {
+        build(src, out, "");
+        Path v2 = src.resolveSibling("src-v2");
+        if (Files.isDirectory(v2)) build(v2, out, "-v2");
+        return out;
+    }
+
+    private static Path build(Path src, Path out, String suffix) throws Exception {
         var compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) throw new IllegalStateException("Se requiere un JDK para compilar los microservicios");
         Files.createDirectories(out);
@@ -61,7 +68,7 @@ public final class ServiceJarBuilder {
                     Manifest manifest = new Manifest();
                     manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
                     manifest.getMainAttributes().putValue(Microservicio.MANIFEST_ATTRIBUTE, className);
-                    try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(out.resolve(service + ".jar")), manifest);
+                    try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(out.resolve(service + suffix + ".jar")), manifest);
                          var entries = Files.list(classes.resolve("servicio"))) {
                         for (Path entry : entries.filter(p -> {
                             String name = p.getFileName().toString();

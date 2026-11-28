@@ -24,7 +24,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.jar.JarFile;
 
 /**
  * Célula de servicios con foliado durable y carga de jars por operación.
@@ -139,6 +138,7 @@ public final class Cell implements AutoCloseable {
         advertised.replaceAll((service, state) -> Files.isRegularFile(servicesDir.resolve(service + ".jar"))
                 ? state : CellConfig.INACTIVO);
         msg.setServicios(advertised);
+        msg.setTexto(config.versionText());
         msg.setHost(config.nodeHost);
         msg.setPort(config.nodePort);
         msg.setExpiresAt(msg.getCreatedAt() + AdsoaConstants.HEARTBEAT_LEASE_MS);
@@ -180,7 +180,7 @@ public final class Cell implements AutoCloseable {
                     pong.setEvento(msg.getEvento());
                     pong.setHuellaDestino(msg.getHuella());
                     pong.setServicios(config.snapshot());
-                    pong.setTexto(home.toString());
+                    pong.setTexto(home + "\n" + config.versionText());
                     send(pong);
                 }
                 case AdsoaCodes.SVC_INSTALL, AdsoaCodes.SVC_REMOVE,
@@ -195,12 +195,14 @@ public final class Cell implements AutoCloseable {
     private void operation(AdsMessage request, String service) throws IOException {
         if (request.getEvento() == null || request.getHuella() == null
                 || request.getOperandA() == null || request.getOperandB() == null) return;
+        if (!config.isActive(service) || !Files.isRegularFile(servicesDir.resolve(service + ".jar"))) {
+            logger.info("IGNORA", "código " + request.getContentCode() + ": "
+                    + (config.snapshot().containsKey(service) ? "servicio inactivo" : "servicio dado de baja")
+                    + "; " + service + "; evento " + Huella.corta(request.getEvento()));
+            return;
+        }
         Stored stored = events.get(request.getEvento());
         if (stored == null) {
-            if (!config.isActive(service) || !Files.isRegularFile(servicesDir.resolve(service + ".jar"))) {
-                logger.info("IGNORA", service + " ausente o inactivo; evento " + Huella.corta(request.getEvento()));
-                return;
-            }
             request.setService(service);
             append(request);
             stored = new Stored(request);
@@ -217,16 +219,15 @@ public final class Cell implements AutoCloseable {
         send(ack);
         logger.event("ACUSE", "Evento durable " + Huella.corta(request.getEvento()) + "; " + service);
         if (stored.result == null) {
-            logger.info("CARGA", "Cargando " + service + ".jar con un cargador nuevo");
-            logger.info("EJECUTA", service + " " + request.getOperandA() + ", " + request.getOperandB());
             ServiceRuntime.Result value = ServiceRuntime.run(servicesDir, service,
                     request.getOperandA(), request.getOperandB());
             AdsMessage result = response(stored.request);
             result.setResult(value.value());
             result.setError(value.error());
+            result.setVersion(value.version());
             result.setStatus(value.success() ? "SUCCESS"
                     : ("DIV".equals(service) && request.getOperandB() == 0 ? "ERROR_DIVISION_BY_ZERO" : "ERROR"));
-            result.setTexto("cargado " + service + ".jar → ejecutado → descargado en " + value.elapsedMs() + " ms");
+            result.setTexto(value.steps() + " en " + value.elapsedMs() + " ms");
             stored.result = result;
             logger.info("DESCARGA", result.getTexto());
         } else {
@@ -241,6 +242,7 @@ public final class Cell implements AutoCloseable {
         reply.setStatus(stored.result.getStatus());
         reply.setError(stored.result.getError());
         reply.setTexto(stored.result.getTexto());
+        reply.setVersion(stored.result.getVersion());
         send(reply);
     }
 
@@ -310,6 +312,9 @@ public final class Cell implements AutoCloseable {
         reply.setEvento(request.getEvento());
         reply.setHuellaDestino(request.getHuella());
         reply.setService(request.getService());
+        Path previousJar = null;
+        Path installedJar = null;
+        boolean jarChanged = false;
         try {
             String service = request.getService();
             if (!Set.of("SUM", "SUB", "MUL", "DIV").contains(service == null ? "" : service)) {
@@ -319,26 +324,36 @@ public final class Cell implements AutoCloseable {
             String tag;
             synchronized (config) {
                 Map<String, String> previous = config.snapshot();
+                Map<String, String> previousVersions = config.versionSnapshot();
                 switch (request.getContentCode()) {
                     case AdsoaCodes.SVC_INSTALL -> {
                         byte[] bytes = Base64.getDecoder().decode(request.getPayload());
+                        String hash = java.util.HexFormat.of().formatHex(
+                                java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+                        if (request.getSha256() == null || !hash.equalsIgnoreCase(request.getSha256())) {
+                            throw new IOException("SHA-256 del JAR no coincide");
+                        }
                         Path temp = Files.createTempFile(servicesDir, service + "-", ".jar");
                         try {
                             Files.write(temp, bytes);
-                            try (JarFile candidate = new JarFile(temp.toFile())) {
-                                if (candidate.getManifest() == null || candidate.getManifest().getMainAttributes()
-                                        .getValue(Microservicio.MANIFEST_ATTRIBUTE) == null) {
-                                    throw new IOException("El jar no declara Microservicio-Class");
-                                }
+                            String version = ServiceRuntime.validate(temp, service);
+                            reply.setVersion(version);
+                            if (Files.isRegularFile(jar)) {
+                                previousJar = Files.createTempFile(servicesDir, service + "-anterior-", ".jar");
+                                Files.copy(jar, previousJar, StandardCopyOption.REPLACE_EXISTING);
                             }
+                            installedJar = jar;
                             Files.move(temp, jar, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                            jarChanged = true;
+                            config.versiones.put(service, version);
                         } finally { Files.deleteIfExists(temp); }
                         config.servicios.put(service, CellConfig.ACTIVO);
-                        tag = "ALTA";
+                        tag = previous.containsKey(service) ? "SUSTITUYE" : "ALTA";
                     }
                     case AdsoaCodes.SVC_REMOVE -> {
                         Files.deleteIfExists(jar);
                         config.servicios.remove(service);
+                        config.versiones.remove(service);
                         tag = "BAJA";
                     }
                     case AdsoaCodes.SVC_DISABLE -> {
@@ -348,6 +363,7 @@ public final class Cell implements AutoCloseable {
                     }
                     case AdsoaCodes.SVC_ENABLE -> {
                         if (!Files.isRegularFile(jar)) throw new IOException("Servicio no instalado: " + service);
+                        config.versiones.put(service, ServiceRuntime.validate(jar, service));
                         config.servicios.put(service, CellConfig.ACTIVO);
                         tag = "REACTIVA";
                     }
@@ -357,17 +373,37 @@ public final class Cell implements AutoCloseable {
                 catch (IOException failure) {
                     config.servicios.clear();
                     config.servicios.putAll(previous);
+                    config.versiones.clear();
+                    config.versiones.putAll(previousVersions);
                     throw failure;
                 }
             }
             reply.setStatus("SUCCESS");
-            reply.setTexto(tag + " " + service + " aplicada en " + config.id);
+            reply.setVersion(config.versionSnapshot().get(service));
+            reply.setTexto(tag + " " + service
+                    + (reply.getVersion() == null ? "" : " v" + reply.getVersion()) + " aplicada en " + config.id);
             logger.event(tag, reply.getTexto());
-        } catch (Exception failure) {
+        } catch (Exception | LinkageError failure) {
+            if (jarChanged) {
+                try {
+                    if (previousJar == null) Files.deleteIfExists(installedJar);
+                    else Files.move(previousJar, installedJar,
+                            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                    logger.error("GESTION", "No se pudo restaurar el JAR anterior", rollbackFailure);
+                }
+            }
+            reply.setVersion(null);
             reply.setStatus("ERROR");
             reply.setTexto("No se pudo gestionar el servicio: " + failure.getMessage());
             reply.setError(failure.getMessage());
             logger.error("GESTION", reply.getTexto());
+        } finally {
+            if (previousJar != null) {
+                try { Files.deleteIfExists(previousJar); }
+                catch (IOException failure) { logger.error("GESTION", "No se pudo eliminar respaldo temporal", failure); }
+            }
         }
         reply.setServicios(config.snapshot());
         send(reply);

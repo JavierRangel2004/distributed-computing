@@ -30,7 +30,7 @@ public final class ManagerClient implements AutoCloseable {
 
     public record NodeInfo(String id, int port, List<String> pares, List<String> cells) { }
     public record CellInfo(String huella, String name, String nodeId, Map<String, String> servicios,
-                           String home, long lastSeen, boolean alive) { }
+                           Map<String, String> versiones, String home, long lastSeen, boolean alive) { }
     public record Topology(List<NodeInfo> nodes, List<CellInfo> cells, Map<String, Integer> liveCounts) {
         public String summary() {
             StringBuilder out = new StringBuilder("nodes ").append(nodes.size())
@@ -111,9 +111,28 @@ public final class ManagerClient implements AutoCloseable {
     }
 
     public String install(String service, List<String> huellas) throws IOException {
-        String normalized = normalize(service);
-        byte[] bytes = Files.readAllBytes(repository.resolve(normalized + ".jar"));
-        return command(AdsMessageType.SVC_INSTALL, normalized, huellas, Base64.getEncoder().encodeToString(bytes));
+        return installJar(normalize(service), huellas, "");
+    }
+
+    /** Sustituye el gen por un JAR versionado usando la misma alta distribuida 200. */
+    public String replace(String service, List<String> huellas, String version) throws IOException {
+        if (version == null || !version.matches("v?[A-Za-z0-9._-]+")) {
+            throw new IllegalArgumentException("Versión inválida");
+        }
+        String value = version.startsWith("v") ? version.substring(1) : version;
+        return installJar(normalize(service), huellas, "1".equals(value) ? "" : "-v" + value);
+    }
+
+    private String installJar(String service, List<String> huellas, String suffix) throws IOException {
+        byte[] bytes = Files.readAllBytes(repository.resolve(service + suffix + ".jar"));
+        String hash;
+        try {
+            hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 no disponible", impossible);
+        }
+        return command(AdsMessageType.SVC_INSTALL, service, huellas,
+                Base64.getEncoder().encodeToString(bytes), hash);
     }
 
     public String remove(String service, List<String> huellas) {
@@ -129,6 +148,10 @@ public final class ManagerClient implements AutoCloseable {
     }
 
     private String command(AdsMessageType type, String service, List<String> targets, String payload) {
+        return command(type, service, targets, payload, null);
+    }
+
+    private String command(AdsMessageType type, String service, List<String> targets, String payload, String sha256) {
         String normalized = normalize(service);
         if (targets == null || targets.isEmpty()) throw new IllegalArgumentException("Seleccione al menos una célula");
         if (targets.stream().anyMatch(h -> h == null || h.isBlank())) {
@@ -139,6 +162,7 @@ public final class ManagerClient implements AutoCloseable {
         msg.setService(normalized);
         msg.setHuellasDestino(targets.stream().distinct().toList());
         msg.setPayload(payload);
+        msg.setSha256(sha256);
         if (!link.send(msg)) throw new IllegalStateException("Sin conexión al nodo; orden no enviada");
         logger.event(type.name(), normalized + " enviado a " + targets.size() + " células; evento=" + msg.getEvento());
         return msg.getEvento();
@@ -158,14 +182,40 @@ public final class ManagerClient implements AutoCloseable {
         return List.copyOf(result);
     }
 
-    /** Reparte 16 instalaciones: cuatro por servicio, una por nodo; dos por célula. */
+    /** Instala una operación por madre en cada nodo vivo, sin fijar el número de nodos. */
     public String distribute() throws IOException {
         Map<String, List<CellInfo>> byNode = new TreeMap<>();
         for (CellInfo cell : topology().cells()) {
             if (cell.alive()) byNode.computeIfAbsent(cell.nodeId(), key -> new ArrayList<>()).add(cell);
         }
-        List<List<CellInfo>> groups = byNode.values().stream().filter(group -> group.size() >= 2).limit(4).toList();
-        if (groups.size() != 4) throw new IllegalStateException("Se requieren cuatro nodos con dos células vivas cada uno; consulte PING");
+        if (byNode.isEmpty()) throw new IllegalStateException("No hay células vivas; consulte PING");
+        Map<String, List<CellInfo>> destinations = new LinkedHashMap<>();
+        for (AdsService service : AdsService.values()) destinations.put(service.name(), new ArrayList<>());
+        for (var entry : byNode.entrySet()) {
+            List<CellInfo> group = entry.getValue();
+            Map<String, CellInfo> selected = new LinkedHashMap<>();
+            java.util.Set<String> used = new java.util.HashSet<>();
+            // Reservar primero todos los nombres explícitos evita que una elección genérica los ocupe.
+            for (AdsService service : AdsService.values()) {
+                group.stream().filter(cell -> cell.name().equals(entry.getKey() + "-" + service.name()))
+                        .findFirst().ifPresent(cell -> {
+                            selected.put(service.name(), cell);
+                            used.add(cell.huella());
+                        });
+            }
+            for (AdsService service : AdsService.values()) {
+                CellInfo cell = selected.get(service.name());
+                if (cell == null) {
+                    cell = group.stream().filter(candidate -> !used.contains(candidate.huella())
+                                    && candidate.servicios().isEmpty())
+                            .findFirst().orElseThrow(() -> new IllegalStateException(
+                                    "No hay una madre libre para " + service.name() + " en " + entry.getKey()
+                                            + "; se requieren cuatro madres por nodo"));
+                    used.add(cell.huella());
+                }
+                destinations.get(service.name()).add(cell);
+            }
+        }
         // Se comprueban todos los jars antes de enviar la primera orden.
         for (AdsService service : AdsService.values()) {
             if (!Files.isReadable(repository.resolve(service.name() + ".jar"))) {
@@ -173,14 +223,11 @@ public final class ManagerClient implements AutoCloseable {
             }
         }
         List<String> description = new ArrayList<>();
-        int index = 0;
         for (AdsService service : AdsService.values()) {
-            List<CellInfo> chosen = new ArrayList<>();
-            for (List<CellInfo> group : groups) chosen.add(group.get(index % 2));
+            List<CellInfo> chosen = destinations.get(service.name());
             String event = install(service.name(), chosen.stream().map(CellInfo::huella).toList());
             description.add(service.name() + " -> " + String.join(",", chosen.stream().map(CellInfo::name).toList())
                     + " evento=" + event);
-            index++;
         }
         return "Órdenes enviadas; resultados por célula en el monitor: " + String.join("; ", description);
     }
@@ -189,7 +236,7 @@ public final class ManagerClient implements AutoCloseable {
         synchronized (lock) {
             long cutoff = System.currentTimeMillis() - AdsoaConstants.HEARTBEAT_LEASE_MS;
             List<CellInfo> snapshot = cells.values().stream()
-                    .map(c -> new CellInfo(c.huella(), c.name(), c.nodeId(), c.servicios(), c.home(), c.lastSeen(), c.lastSeen() >= cutoff))
+                    .map(c -> new CellInfo(c.huella(), c.name(), c.nodeId(), c.servicios(), c.versiones(), c.home(), c.lastSeen(), c.lastSeen() >= cutoff))
                     .sorted(Comparator.comparing(CellInfo::nodeId).thenComparing(CellInfo::name).thenComparing(CellInfo::huella))
                     .toList();
             Map<String, Integer> counts = new LinkedHashMap<>();
@@ -242,12 +289,30 @@ public final class ManagerClient implements AutoCloseable {
         String name = msg.getOriginId() != null ? msg.getOriginId() : old == null ? Huella.corta(msg.getHuella()) : old.name();
         Map<String, String> services = msg.getServicios() != null ? Map.copyOf(msg.getServicios())
                 : old == null ? Map.of() : old.servicios();
-        String home = pong && msg.getTexto() != null ? msg.getTexto() : old == null ? "" : old.home();
+        String text = Objects.toString(msg.getTexto(), "");
+        int marker = text.indexOf("versiones=");
+        Map<String, String> versions = old == null ? Map.of() : old.versiones();
+        if (marker >= 0) {
+            Map<String, String> parsed = new TreeMap<>();
+            for (String entry : text.substring(marker + "versiones=".length()).split(",")) {
+                String[] pair = entry.split("=", 2);
+                if (pair.length == 2) parsed.put(pair[0], pair[1]);
+            }
+            versions = Map.copyOf(parsed);
+        } else if (msg.getService() != null && msg.getVersion() != null && "SUCCESS".equals(msg.getStatus())) {
+            Map<String, String> updated = new TreeMap<>(versions);
+            updated.put(msg.getService(), msg.getVersion());
+            versions = Map.copyOf(updated);
+        }
+        Map<String, String> installedVersions = new TreeMap<>(versions);
+        installedVersions.keySet().retainAll(services.keySet());
+        String home = pong && msg.getTexto() != null ? text.split("\\n", 2)[0] : old == null ? "" : old.home();
         long now = System.currentTimeMillis();
         long lastSeen = AdsoaCodes.CELL_STATUS.equals(msg.getContentCode()) && msg.getCreatedAt() != null
                 ? Math.min(now, msg.getCreatedAt()) : now;
         if (old != null && lastSeen < old.lastSeen()) return;
-        cells.put(msg.getHuella(), new CellInfo(msg.getHuella(), name, nodeId, services, home, lastSeen, true));
+        cells.put(msg.getHuella(), new CellInfo(msg.getHuella(), name, nodeId, services,
+                Map.copyOf(installedVersions), home, lastSeen, true));
         nodes.putIfAbsent(nodeId, new NodeInfo(nodeId, msg.getPort() == null ? 0 : msg.getPort(), List.of(), List.of()));
     }
 

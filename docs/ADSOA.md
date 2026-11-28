@@ -6,7 +6,7 @@ Cómputo Distribuido · Universidad Panamericana · Dr. Carlos Pérez Leguízamo
 
 La calculadora del segundo parcial conserva su Campo de Datos: nodos TCP iguales, malla completa, mensajes JSON por línea UTF-8, difusión y deduplicación por `messageId`. El paquete `mx.edu.up.computing.adsoa` añade foliado, carga dinámica, autorrecuperación y administración. No usa el middleware del primer parcial ni la selección `targetServerId` de las células ADS históricas.
 
-La demo final inicia **4 nodos, 8 células madre, 4 GUI y 1 gestor**, cada componente en una JVM independiente. Una célula puede alojar varias operaciones; ocho células físicas permiten distribuir cuatro réplicas de cada uno de los cuatro servicios. Las cantidades iniciales no equivalen al mínimo de disponibilidad por servicio.
+La demo final inicia **4 nodos, 16 células madre, 4 GUI y 1 gestor**, cada componente en una JVM independiente. En cada nodo hay una GUI y cuatro madres `N<n>-SUM`, `N<n>-SUB`, `N<n>-MUL`, `N<n>-DIV`: todas arrancan vacías y el gestor instala una operación por célula, con cuatro réplicas por operación. Cuatro nodos es la base oficial, no un límite del transporte.
 
 ```mermaid
 flowchart TB
@@ -16,10 +16,10 @@ flowchart TB
     N2 --- N3
     N2 --- N4
     N3 --- N4
-    N1 --- C1["N1-C1 / N1-C2"]
-    N2 --- C2["N2-C1 / N2-C2"]
-    N3 --- C3["N3-C1 / N3-C2"]
-    N4 --- C4["N4-C1 / N4-C2"]
+    N1 --- C1["N1-SUM / N1-SUB / N1-MUL / N1-DIV"]
+    N2 --- C2["N2-SUM / N2-SUB / N2-MUL / N2-DIV"]
+    N3 --- C3["N3-SUM / N3-SUB / N3-MUL / N3-DIV"]
+    N4 --- C4["N4-SUM / N4-SUB / N4-MUL / N4-DIV"]
     G1[GUI1] --- N1
     G2[GUI2] --- N2
     G3[GUI3] --- N3
@@ -113,9 +113,11 @@ Después de 8 s sin completar, la GUI reintenta con el mismo evento; admite tres
 
 ## 4. P4 — Microservicios externos
 
-Las operaciones no están dentro del ejecutable de la célula. Sus fuentes están en `servicios/src/servicio/`; `ServiceJarBuilder` produce `SUM.jar`, `SUB.jar`, `MUL.jar` y `DIV.jar` en `runtime/servicios-repo/`.
+Las operaciones no están dentro del ejecutable de la célula. Sus fuentes v1 están en `servicios/src/servicio/`; `ServiceJarBuilder.buildAll` produce `SUM.jar`, `SUB.jar`, `MUL.jar` y `DIV.jar` en `runtime/servicios-repo/`. Además compila `servicios/src-v2/servicio/Suma.java` por separado y genera `SUM-v2.jar`: mantiene el nombre `servicio.Suma`, el contrato `SUM` y la misma aritmética, pero `version()` devuelve `"2"`; la versión predeterminada de la interfaz es `"1"`.
 
-Cada JAR declara `Microservicio-Class` en el manifiesto e implementa la interfaz compartida `Microservicio`. Por solicitud nueva, `ServiceRuntime` abre un **URLClassLoader nuevo**, instancia el servicio, ejecuta y cierra el cargador. No conserva instancias, clases ni cargadores del servicio; el caché guarda datos de resultado, no objetos del microservicio.
+Cada JAR declara `Microservicio-Class` en el manifiesto e implementa la interfaz compartida `Microservicio`. Antes de instalar, la célula verifica SHA-256 sobre los bytes recibidos y valida el candidato temporal: manifiesto, clase instanciable, interfaz, `nombre()` igual al servicio solicitado y versión válida. Solo entonces sustituye atómicamente `servicios/<SVC>.jar`, activa el servicio y guarda su versión en el mapa separado `cell.json:versiones`; un candidato inválido no modifica el JAR anterior. SHA-256 detecta corrupción, no autentica al remitente.
+
+Por solicitud nueva, `ServiceRuntime` localiza el JAR, valida manifiesto e identidad, abre un **URLClassLoader nuevo**, instancia el servicio, ejecuta y cierra el cargador. La terminal muestra `LOCALIZA → VALIDA → CARGA SUM v2 → EJECUTA → DESCARGA SUM v2`; cada resultado 99 conserva la versión que calculó, también al reenviar un resultado durable anterior a una sustitución. No conserva instancias, clases ni cargadores del servicio; el caché guarda datos de resultado, no objetos del microservicio.
 
 Cerrar un cargador libera sus recursos, pero **no obliga a la JVM a descargar clases de inmediato**. La evidencia prevista en reposo es un histograma posterior a GC sin objetos `servicio.*`; la ausencia de objetos por sí sola no prueba ausencia de metadatos de clases. Para estudiar descarga de clases se puede complementar con el registro JVM `-Xlog:class+unload=info` al arrancar la célula. No se publica aquí una medición ejecutada.
 
@@ -156,16 +158,20 @@ sequenceDiagram
 
 ## 6. P6 — Gestor y células madre
 
-La primera implantación arranca con `servicios: {}` y carpetas de servicios vacías. El gestor consulta PING 100: cada nodo responde 101 con pares/células conectadas y sigue difundiendo la consulta; las células responden 102 con servicios y carpeta. El árbol agrupa por nodo y muestra las células y sus estados observados; los latidos actualizan disponibilidad.
+La primera implantación arranca con `servicios: {}` y carpetas de servicios vacías. El gestor consulta PING 100: cada nodo responde 101 con pares/células conectadas y sigue difundiendo la consulta; las células responden 102 con servicios, versiones y carpeta. El árbol agrupa por nodo y muestra las células y sus estados observados, por ejemplo `SUM v2:ACTIVO`; los latidos 110 actualizan disponibilidad y versiones sin alterar los estados usados por P5.
 
 | Orden | Efecto local en la célula |
 | --- | --- |
-| Alta 200 | Recibir JAR completo en Base64, escribir en `servicios/`, marcar `ACTIVO` y guardar `cell.json` |
-| Baja 201 | Borrar JAR y eliminar servicio de configuración |
-| Desactivar 202 | Mantener JAR y marcar `INACTIVO` |
-| Reactivar 203 | Exigir JAR existente y marcar `ACTIVO` |
+| Alta / sustitución 200 | Recibir JAR completo en Base64 y SHA-256, validar antes de reemplazar atómicamente el archivo, marcar `ACTIVO` y guardar versión en `cell.json` |
+| Baja 201 | Borrar JAR, eliminar servicio y versión de configuración; ignorar sus solicitudes, incluso reintentos cacheados |
+| Desactivar 202 | Mantener JAR y versión; marcar `INACTIVO` |
+| Reactivar 203 | Validar nuevamente el JAR existente y marcar `ACTIVO` |
 
 Las órdenes llevan huellas seleccionadas; cada célula responde 204. **Orden enviada no significa cambio confirmado**: revisar el resultado por célula. El gestor permite instalar el mismo servicio en varias células y una célula con varios servicios. Conviene repartir réplicas entre nodos desde el inicio.
+
+La orden `distribute` usa todos los nodos con células vivas y reserva una madre distinta por operación en cada nodo. Prefiere los nombres `<nodo>-SUM`, `<nodo>-SUB`, `<nodo>-MUL` y `<nodo>-DIV`; cuando falta un nombre, selecciona una madre todavía vacía y no reservada. Comprueba destinos y JAR antes del primer envío; si falta una madre libre, informa el error en vez de reutilizar una célula para dos operaciones.
+
+Para sustituir en línea: `replace SUM N1-SUM,N2-SUM v2` envía `SUM-v2.jar` a las huellas seleccionadas como alta 200. En Swing se seleccionan células, servicio y versión (`v1`/`v2`) y se pulsa **Sustituir versión**; v1 usa el JAR original. La sustitución no reinicia células y la siguiente ejecución usa otro cargador. Revisar `SVC_RESULT SUCCESS` con versión y la topología; los errores de validación devuelven `ERROR` con el motivo. Tras la baja, la célula registra `IGNORA código 1: servicio dado de baja` para una solicitud SUM válida y no envía ACK ni resultado.
 
 Desactivar o dar de baja reduce el número de réplicas activas: si el servicio ya estaba armado, P5 puede reponer esa capacidad en otra célula. No confundir administración manual con suspensión global de la política de disponibilidad.
 
@@ -173,12 +179,12 @@ Desactivar o dar de baja reduce el número de réplicas activas: si el servicio 
 
 | Ruta de una célula | Contenido |
 | --- | --- |
-| `runtime/cells/N1-C1/celula.jar` | Ejecutable de protocolos, sin clases `servicio.*` |
-| `runtime/cells/N1-C1/cell.json` | Identidad legible, nodo, endpoint, `minVivas`, estados de servicios |
-| `runtime/cells/N1-C1/servicios/SUM.jar` | Servicio instalado; vacío al inicio |
-| `runtime/cells/N1-C1/data/eventos.jsonl` | Solicitudes y resultados durables propios |
-| `runtime/cells/N1-C1/logs/` | Bitácoras locales cuando hay redirección |
-| `runtime/cells/N1-C1/celula.pid` | PID escrito por `CellMain` |
+| `runtime/cells/N1-SUM/celula.jar` | Ejecutable de protocolos, sin clases `servicio.*` |
+| `runtime/cells/N1-SUM/cell.json` | Identidad legible, nodo, endpoint, `minVivas`, estados de servicios |
+| `runtime/cells/N1-SUM/servicios/SUM.jar` | Servicio instalado; vacío al inicio |
+| `runtime/cells/N1-SUM/data/eventos.jsonl` | Solicitudes y resultados durables propios |
+| `runtime/cells/N1-SUM/logs/` | Bitácoras locales cuando hay redirección |
+| `runtime/cells/N1-SUM/celula.pid` | PID escrito por `CellMain` |
 
 Los clones son carpetas hermanas con nombre de nodo, servicio y sufijo `CLON`; tienen configuración e identidad nuevas. El repositorio de JAR del gestor no es el directorio de servicios de una célula.
 
@@ -193,7 +199,9 @@ Los clones son carpetas hermanas con nombre de nodo, servicio y sufijo `CLON`; t
 | Retraso P5 | 1.5 s + [0,2 s) + rango × 2.5 s | `AdsoaConstants` |
 | Gracia / TTL de reclamo | 0.8 s / 20 s | `AdsoaConstants` |
 | Ventana PING gestor | 1.5 s | `ManagerClient.PING_WINDOW_MS` |
-| Nodos demo | 6101–6104 | Lanzador |
+| Nodos demo | 4; puerto `6100 + N` | `ADSOA_NODES=1..99` al ejecutar `up` |
+| Madres por nodo | `SUM SUB MUL DIV` | `ADSOA_SERVICES`, lista separada por espacios; no instala genes |
+| Ventanas de clones | Huecos de N3-SUM, N4-SUM, N1-SUM y N2-SUM | `ADSOA_CLONE_SLOTS`, rectángulos `x,y,w,h` separados por `;` |
 | Controles GUI / gestor | 7201–7204 / 7300 | `--control-port`; escucha local |
 | Pausa de demo | 4 s | `ADSOA_PAUSE` |
 
@@ -212,7 +220,25 @@ bash demo-adsoa.sh
 bash run-adsoa.sh down
 ```
 
-`build` empaqueta con Maven omitiendo pruebas y genera los cuatro servicios externos. `up` abre 17 procesos iniciales (4 + 8 + 4 + 1), sin instalar operaciones. **Advertencia: `up` borra `runtime/cells/` y `data/adsoa/` para comenzar una demostración limpia. Respaldar evidencia antes de repetirlo.** Para demostrar recuperación de un diario existente, reiniciar `CellMain --home <misma carpeta>`, no ejecutar `up`.
+`build` empaqueta con Maven omitiendo pruebas y genera los cuatro servicios externos. `up` abre **25 JVM iniciales** (4 nodos + 16 madres + 4 GUI + 1 gestor), sin instalar operaciones. Por ejemplo, `ADSOA_NODES=5 bash run-adsoa.sh up` inicia cinco nodos en malla completa, cinco GUI y veinte madres. `ADSOA_SERVICES="SUM SUB"` cambia la lista de madres por nodo para pruebas específicas; la demo oficial requiere las cuatro operaciones. **Advertencia: `up` borra `runtime/cells/`, el registro local `runtime/nodes/` y `data/adsoa/` para comenzar una demostración limpia. Respaldar evidencia antes de repetirlo.** Para demostrar recuperación de un diario existente, reiniciar `CellMain --home <misma carpeta>`, no ejecutar `up`.
+
+El lanzador admite `ADSOA_NODES` de **1 a 99**: cada GUI usa `7200 + N` y el gestor reserva 7300, por lo que GUI100 chocaría con él. Antes de abrir ventanas, `up` comprueba todos los puertos previstos: nodos `6100 + N`, controles GUI `7200 + N` y gestor 7300; si alguno está ocupado, no inicia la demo.
+
+La distribución de grabación usa una pantalla de 1512×982 puntos y la franja y=30..895: gestor arriba izquierda (756×430), GUI superpuestas arriba derecha (756×400; control `front`), guion abajo izquierda (756×435, fuente 16), y células abajo derecha en columnas por nodo y cuatro filas por operación (189×116 con cuatro nodos, fuente 9). Los clones cubren primero N3-SUM, luego N4-SUM/N1-SUM; N2-SUM cae primero sin provocar clon porque aún quedan tres réplicas. MUL y DIV conservan todas sus células durante esas caídas.
+
+### Cambios de topología en caliente (escenario 8)
+
+```bash
+# Con up ya en ejecución; no reinicia ni borra las células existentes.
+bash run-adsoa.sh add-node 5
+# Esperar que N5 escuche en 6105 antes de conectar su madre.
+bash run-adsoa.sh add-cell N5-NUEVA 5
+# En el control del gestor: ping, y luego install SUM N5-NUEVA.
+bash run-adsoa.sh stop-cell N5-NUEVA
+# Volver a consultar ping para observar la baja.
+```
+
+`add-node N` usa como pares todos los nodos vivos registrados por este lanzador en `runtime/nodes/`; el registro es solo una ayuda local de arranque, no una dependencia del protocolo. Los nodos existentes aceptan el `HELLO_NODE` entrante aunque no tengan configurado el identificador nuevo y lo incorporan a `activePeerIds`. Cada nodo responde al PING difundido con `PONG_NODE`, por lo que el gestor descubre también nodos sin células. `add-cell` crea una carpeta nueva con `servicios: {}` y rechaza sobrescribir una existente. `stop-cell` valida el PID y envía SIGTERM a su JVM, sin borrar configuración ni diario; si ya tenía genes activos, su baja puede activar P5.
 
 `down` busca procesos por sus clases/nombres de demo y cierra ventanas relacionadas; no usarlo junto con otra sesión ADSOA manual o con nodos ADS de los mismos nombres/puertos. La coincidencia es por proceso, no un inventario exclusivo de esta ejecución.
 
@@ -247,11 +273,12 @@ Para una comprobación integral: conservar las trazas de nodos, solicitudes/resu
 Ejemplo de inspección puntual, con una célula en reposo y su PID real:
 
 ```bash
-PID=$(cat runtime/cells/N1-C1/celula.pid)
-"$JAVA_HOME/bin/jcmd" "$PID" GC.class_histogram
+PID=$(cat runtime/cells/N1-SUM/celula.pid)
+"$JAVA_HOME/bin/jcmd" "$PID" GC.run
+"$JAVA_HOME/bin/jcmd" "$PID" VM.class_hierarchy | grep -c 'servicio\.'
 ```
 
-El criterio esperado es cero instancias `servicio.*` después de una ejecución terminada y GC, junto con el código que no retiene cargadores. No confundir el contador del guion con una prueba formal de descarga de todas las clases.
+El criterio esperado es 0 clases `servicio.*` en reposo, 1 justo después de una solicitud (el cargador ya se cerró pero aún no se recolecta) y 0 después de `GC.run`: la clase se descarga porque ni la célula ni el cargador conservan referencias.
 
 ## 10. Límites conocidos
 

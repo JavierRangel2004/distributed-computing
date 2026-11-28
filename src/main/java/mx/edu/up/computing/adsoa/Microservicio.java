@@ -18,6 +18,9 @@ public interface Microservicio {
     /** Nombre del servicio (SUM, SUB, MUL, DIV). */
     String nombre();
 
+    /** Versión del gen activo; los servicios originales son versión 1. */
+    default String version() { return "1"; }
+
     /**
      * Ejecuta la operación.
      *

@@ -56,6 +56,7 @@ public final class ManagerUi extends JFrame implements ManagerClient.Listener {
     private final JLabel counts = new JLabel("Consulte la topología para descubrir las células.");
     private final JLabel status = new JLabel("Sin enlace");
     private final JComboBox<AdsService> service = new JComboBox<>(AdsService.values());
+    private final JComboBox<String> version = new JComboBox<>(new String[]{"v1", "v2"});
     private final List<JButton> actions = new ArrayList<>();
     private final List<ManagerClient.CellInfo> rowCells = new ArrayList<>();
     private final JButton ping = new JButton("Consultar topología (PING)");
@@ -127,13 +128,20 @@ public final class ManagerUi extends JFrame implements ManagerClient.Listener {
         table.getSelectionModel().addListSelectionListener(e -> updateActions());
         JPanel topology = new JPanel(new BorderLayout(8, 8));
         topology.add(new JScrollPane(table), BorderLayout.CENTER);
-        JPanel tools = new JPanel(new FlowLayout(FlowLayout.LEFT, 7, 0));
-        tools.add(new JLabel("Células: selección múltiple · servicio:"));
-        tools.add(service);
-        addAction(tools, "Alta (200)", "install");
-        addAction(tools, "Baja (201)", "remove");
-        addAction(tools, "Desactivar (202)", "disable");
-        addAction(tools, "Reactivar (203)", "enable");
+        JPanel tools = new JPanel(new java.awt.GridLayout(2, 1, 0, 7));
+        JPanel installation = new JPanel(new FlowLayout(FlowLayout.LEFT, 7, 0));
+        installation.add(new JLabel("Células: selección múltiple · servicio:"));
+        installation.add(service);
+        addAction(installation, "Alta (200)", "install");
+        addAction(installation, "Baja (201)", "remove");
+        JPanel changes = new JPanel(new FlowLayout(FlowLayout.LEFT, 7, 0));
+        addAction(changes, "Desactivar (202)", "disable");
+        addAction(changes, "Reactivar (203)", "enable");
+        changes.add(new JLabel("Versión:"));
+        changes.add(version);
+        addAction(changes, "Sustituir versión", "replace");
+        tools.add(installation);
+        tools.add(changes);
         topology.add(tools, BorderLayout.SOUTH);
 
         JPanel monitor = new JPanel(new BorderLayout(5, 5));
@@ -176,9 +184,11 @@ public final class ManagerUi extends JFrame implements ManagerClient.Listener {
         List<String> targets = selectedTargets();
         if (targets.isEmpty()) return;
         String selectedService = ((AdsService) service.getSelectedItem()).name();
+        String selectedVersion = (String) version.getSelectedItem();
         work(() -> {
             String event = switch (command) {
                 case "install" -> client.install(selectedService, targets);
+                case "replace" -> client.replace(selectedService, targets, selectedVersion);
                 case "remove" -> client.remove(selectedService, targets);
                 case "disable" -> client.disable(selectedService, targets);
                 case "enable" -> client.enable(selectedService, targets);
@@ -233,7 +243,9 @@ public final class ManagerUi extends JFrame implements ManagerClient.Listener {
             for (ManagerClient.CellInfo cell : topology.cells()) {
                 if (!node.id().equals(cell.nodeId())) continue;
                 String services = String.join(", ", cell.servicios().entrySet().stream()
-                        .sorted(java.util.Map.Entry.comparingByKey()).map(entry -> entry.getKey() + ":" + entry.getValue()).toList());
+                        .sorted(java.util.Map.Entry.comparingByKey()).map(entry -> entry.getKey()
+                                + (cell.versiones().containsKey(entry.getKey()) ? " v" + cell.versiones().get(entry.getKey()) : "")
+                                + ":" + entry.getValue()).toList());
                 rowCells.add(cell);
                 model.addRow(new Object[]{"    " + cell.name(), Huella.corta(cell.huella()),
                         services.isEmpty() ? "Sin servicios" : services, cell.alive() ? "VIVA" : "CAÍDA", cell.home()});

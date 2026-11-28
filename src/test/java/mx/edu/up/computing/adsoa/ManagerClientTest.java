@@ -19,9 +19,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
-import java.util.jar.Attributes;
-import java.util.jar.JarOutputStream;
-import java.util.jar.Manifest;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,12 +33,7 @@ class ManagerClientTest {
         System.setProperty("ads.persistence.root", temporary.resolve("persistencia").toString());
         int port;
         try (ServerSocket socket = new ServerSocket(0)) { port = socket.getLocalPort(); }
-        Path repo = Files.createDirectories(temporary.resolve("repo"));
-        Manifest manifest = new Manifest();
-        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
-        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(repo.resolve("SUM.jar")), manifest)) {
-            jar.flush();
-        }
+        Path repo = ServiceJarBuilder.buildAll(Path.of("servicios/src"), temporary.resolve("repo"));
         AdsNode node = new AdsNode("N-PRUEBA", port, List.of());
         String guiHuella = Huella.nueva(null);
         CellLink gui = new CellLink("GUI-PRUEBA", guiHuella, AdsRole.GUI, "127.0.0.1", port,
@@ -79,6 +71,13 @@ class ManagerClientTest {
             assertEquals(1, first.applied.get());
             assertEquals(0, second.applied.get(), "La difusión no autoriza aplicar una orden ajena");
             assertArrayEquals(Files.readAllBytes(repo.resolve("SUM.jar")), first.installedBytes);
+            assertEquals(sha256(first.installedBytes), first.installedSha256);
+            String replacement = ManagerMain.control(manager, "replace SUM N1-C1 v2");
+            assertTrue(replacement.startsWith("OK"), replacement);
+            await(() -> first.applied.get() == 2);
+            assertEquals(0, second.applied.get());
+            assertArrayEquals(Files.readAllBytes(repo.resolve("SUM-v2.jar")), first.installedBytes);
+            assertEquals(sha256(first.installedBytes), first.installedSha256);
             ManagerClient.Event result = manager.events().stream().filter(e -> event.equals(e.evento())).findFirst().orElseThrow();
             assertEquals("N1-C1", result.cell());
             assertEquals("SUCCESS", result.status());
@@ -89,6 +88,8 @@ class ManagerClientTest {
             await(() -> manager.topology().liveCounts().get("SUB") == 1);
             assertEquals("/prueba/N1-C2", manager.topology().cells().stream()
                     .filter(c -> c.huella().equals(second.huella)).findFirst().orElseThrow().home());
+            assertEquals("2", manager.topology().cells().stream()
+                    .filter(c -> c.huella().equals(second.huella)).findFirst().orElseThrow().versiones().get("SUB"));
 
             first.event(AdsMessageType.ALERT, "Operación sin quórum");
             second.event(AdsMessageType.CLONE_CLAIM, "N1-C2-clon");
@@ -102,6 +103,54 @@ class ManagerClientTest {
         }
     }
 
+    @Test
+    void distribuyeUnaOperacionPorMadreEnTodosLosNodosYRespetaNombres() throws Exception {
+        String previousRoot = System.getProperty("ads.persistence.root");
+        System.setProperty("ads.persistence.root", temporary.resolve("distribucion").toString());
+        int port;
+        try (ServerSocket socket = new ServerSocket(0)) { port = socket.getLocalPort(); }
+        Path repo = ServiceJarBuilder.buildAll(Path.of("servicios/src"), temporary.resolve("repo"));
+        AdsNode node = new AdsNode("N-TRANSPORTE", port, List.of());
+        List<FakeCell> mothers = new java.util.ArrayList<>();
+        try (ManagerClient manager = new ManagerClient("127.0.0.1", port, repo)) {
+            node.start();
+            for (int n = 1; n <= 5; n++) {
+                String nodeId = "N" + n;
+                for (String suffix : List.of("A", "B", "SUM", "MUL")) {
+                    FakeCell mother = new FakeCell(nodeId + "-" + suffix, port, nodeId);
+                    mothers.add(mother);
+                    mother.link.start();
+                }
+            }
+            manager.start();
+            await(() -> manager.isConnected() && mothers.stream().allMatch(c -> c.link.isConnected())
+                    && node.cellCount() == 21);
+            assertEquals(20, manager.ping().cells().size());
+            manager.distribute();
+            await(() -> mothers.stream().allMatch(c -> c.applied.get() == 1));
+            for (FakeCell mother : mothers) {
+                assertEquals(1, mother.services.size());
+                if (mother.name.endsWith("-SUM")) assertTrue(mother.services.containsKey("SUM"));
+                if (mother.name.endsWith("-MUL")) assertTrue(mother.services.containsKey("MUL"));
+            }
+            for (int n = 1; n <= 5; n++) {
+                String nodeId = "N" + n;
+                assertEquals(java.util.Set.of("SUM", "SUB", "MUL", "DIV"), mothers.stream()
+                        .filter(c -> c.nodeId.equals(nodeId)).flatMap(c -> c.services.keySet().stream())
+                        .collect(java.util.stream.Collectors.toSet()));
+            }
+        } finally {
+            mothers.forEach(FakeCell::close);
+            node.stop();
+            if (previousRoot == null) System.clearProperty("ads.persistence.root");
+            else System.setProperty("ads.persistence.root", previousRoot);
+        }
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
     private static void await(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
         while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(10);
@@ -111,14 +160,21 @@ class ManagerClientTest {
     /** Célula de prueba: recibe difusión real y solo aplica cuando su huella es destinataria. */
     private static final class FakeCell implements AutoCloseable {
         final String name;
+        final String nodeId;
         final String huella = Huella.nueva(null);
         final CellLink link;
         final AtomicInteger applied = new AtomicInteger();
         final CountDownLatch sawInstall = new CountDownLatch(1);
         volatile byte[] installedBytes;
+        volatile String installedSha256;
         volatile Map<String, String> services = Map.of();
 
         FakeCell(String name, int port) {
+            this(name, port, "N-PRUEBA");
+        }
+
+        FakeCell(String name, int port, String nodeId) {
+            this.nodeId = nodeId;
             this.name = name;
             link = new CellLink(name, huella, AdsRole.SERVER, "127.0.0.1", port,
                     this::receive, new AdsLogger("PRUEBA/" + name));
@@ -129,7 +185,7 @@ class ManagerClientTest {
                 AdsMessage pong = AdsMessage.create(AdsMessageType.PONG_CELL);
                 pong.setEvento(request.getEvento());
                 pong.setHuellaDestino(request.getHuella());
-                pong.setNodeId("N-PRUEBA");
+                pong.setNodeId(nodeId);
                 pong.setServicios(services);
                 pong.setTexto("/prueba/" + name);
                 link.send(pong);
@@ -137,12 +193,13 @@ class ManagerClientTest {
                 try {
                     if (request.getHuellasDestino() == null || !request.getHuellasDestino().contains(huella)) return;
                     installedBytes = Base64.getDecoder().decode(request.getPayload());
+                    installedSha256 = request.getSha256();
                     services = Map.of(request.getService(), CellConfig.ACTIVO);
                     applied.incrementAndGet();
                     AdsMessage result = AdsMessage.create(AdsMessageType.SVC_RESULT);
                     result.setEvento(request.getEvento());
                     result.setHuellaDestino(request.getHuella());
-                    result.setNodeId("N-PRUEBA");
+                    result.setNodeId(nodeId);
                     result.setService(request.getService());
                     result.setStatus("SUCCESS");
                     result.setTexto("Jar recibido por " + name);
@@ -157,8 +214,10 @@ class ManagerClientTest {
         void heartbeat(Map<String, String> newServices) {
             services = newServices;
             AdsMessage status = AdsMessage.create(AdsMessageType.CELL_STATUS);
-            status.setNodeId("N-PRUEBA");
+            status.setNodeId(nodeId);
             status.setServicios(services);
+            status.setTexto("versiones=" + String.join(",", services.keySet().stream()
+                    .map(service -> service + "=2").toList()));
             status.setExpiresAt(status.getCreatedAt() + AdsoaConstants.HEARTBEAT_LEASE_MS);
             link.send(status);
         }

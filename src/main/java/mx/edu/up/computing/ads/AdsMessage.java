@@ -76,6 +76,10 @@ public class AdsMessage {
     private String texto;
     private List<String> celulas;
     private List<String> pares;
+    /** Versión del microservicio que produjo un resultado o que se instala (p. ej. "1", "2"). */
+    private String version;
+    /** SHA-256 hexadecimal del .jar que viaja en un alta; la célula lo verifica antes de instalar. */
+    private String sha256;
 
     public AdsMessage() {
     }
@@ -222,4 +226,10 @@ public class AdsMessage {
 
     public List<String> getPares() { return pares; }
     public void setPares(List<String> pares) { this.pares = pares; }
+
+    public String getVersion() { return version; }
+    public void setVersion(String version) { this.version = version; }
+
+    public String getSha256() { return sha256; }
+    public void setSha256(String sha256) { this.sha256 = sha256; }
 }
